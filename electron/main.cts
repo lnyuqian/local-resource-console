@@ -1,0 +1,336 @@
+import { app, BrowserWindow, Menu, clipboard, ipcMain, protocol } from 'electron';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import {
+  addCustomResource,
+  addProjectSettings,
+  deleteProjectSettings,
+  getFileThumbnail,
+  getConfiguredRoots,
+  getProjectConfigView,
+  handleMediaRequest,
+  listCustomResources,
+  listFolderAssets,
+  listProjectAssets,
+  openAssetPath,
+  saveBuiltinProjectSettings,
+  setProjectPath,
+  updateProjectSettings,
+  updateCustomResource,
+} from './assets.cjs';
+import { probeProject, supervisorAction } from './supervisor.cjs';
+import { rescanWorkflows } from './workflows.cjs';
+import { embedPause, embedRetag, embedStart, embedStatus, embedTags, ensureTagDefs, tagDeleteDef, tagSaveDef } from './embed.cjs';
+import { startFileDrag } from './drag.cjs';
+import { agentSearchTags, buildAgentConfigView, saveAgentConfigPatch, startAgentBridge, stopAgentBridge } from './agent.cjs';
+
+const APP_NAME = '本机资源管理器';
+const isSmoke = process.argv.includes('--smoke');
+const isAgentService = process.argv.includes('--agent-service');
+const isDev = !app.isPackaged && !isSmoke;
+
+// 打包后从资源管理器启动时没有 stdout 管道，console.log 可能抛 EPIPE；
+// safeWrite + stream error 兜底。
+const safeWrite = (stream: 'log' | 'error' | 'warn', args: unknown[]) => {
+  try {
+    console[stream](...args);
+  } catch {
+    // no pipe: drop the line
+  }
+};
+const log = (...args: unknown[]) => safeWrite('log', args);
+for (const stream of [process.stdout, process.stderr]) {
+  if (!stream) continue;
+  stream.on('error', (err: NodeJS.ErrnoException) => {
+    if (err && err.code === 'EPIPE') return;
+    try { stream.write(`[SYS] stream error: ${String(err)}\n`); } catch { /* ignore */ }
+  });
+}
+
+const userDataOverride = process.env.LRC_USER_DATA;
+let smokeUserDataDir = '';
+if (isSmoke) {
+  // 冒烟测试固定使用一次性的空配置目录：不读取真实用户配置，也不依赖任何本机资源目录
+  try {
+    // 每个进程独立目录：并发冒烟不会互相删缓存；脚本在子进程完全退出后再兜底清理。
+    const smokeDir = path.join(os.tmpdir(), `lrc-smoke-profile-${process.pid}`);
+    try { fs.rmSync(smokeDir, { recursive: true, force: true }); } catch { /* 上次残留可能仍被占用 */ }
+    fs.mkdirSync(smokeDir, { recursive: true });
+    smokeUserDataDir = smokeDir;
+    app.setPath('userData', smokeUserDataDir);
+  } catch {
+    /* 创建失败时退回 Electron 默认目录 */
+  }
+} else if (userDataOverride) {
+  try { app.setPath('userData', path.resolve(userDataOverride)); } catch { /* ignore invalid override */ }
+}
+app.setName(isDev ? `${APP_NAME}Dev` : APP_NAME);
+
+let mainWindow: BrowserWindow | null = null;
+let singleInstanceLock = true;
+if (!isSmoke) {
+  singleInstanceLock = app.requestSingleInstanceLock();
+  if (!singleInstanceLock) app.quit();
+  else {
+    app.on('second-instance', () => {
+      if (!app.isReady()) return;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      } else {
+        createWindow();
+      }
+    });
+  }
+}
+
+// lrc-media:// 本地媒体协议：必须在 app ready 前注册特权
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'lrc-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true,
+    },
+  },
+]);
+
+function registerMediaProtocol(): void {
+  protocol.handle('lrc-media', (request) => {
+    const allowedRoots = [...getConfiguredRoots(), path.join(app.getPath('userData'), 'embed')];
+    return handleMediaRequest(request as unknown as Request, allowedRoots);
+  });
+}
+
+function createWindow(): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 1100,
+    minHeight: 700,
+    backgroundColor: '#424242',
+    title: APP_NAME,
+    frame: false,
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+  mainWindow = win;
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+
+  win.once('ready-to-show', () => {
+    win.show();
+  });
+
+  if (isDev) {
+    void win.loadURL('http://127.0.0.1:5180');
+  } else {
+    void win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  }
+
+  win.webContents.on('did-finish-load', () => {
+    log('[SYS] renderer loaded');
+    if (isSmoke) {
+      setTimeout(() => {
+        void (async () => {
+          let exitCode = 0;
+          try {
+            const info = (await win.webContents.executeJavaScript(
+              "(() => { const titleProjects = document.querySelectorAll('#titleProjects .tproj').length; const hasOldTitle = !!document.querySelector('.app-title') || document.body.innerText.includes('本机资源管理器'); const gear = document.querySelector('.rail-settings'); const rail = document.getElementById('rail'); return { titleProjects, hasOldTitle, rail: document.querySelectorAll('.rail-item').length, railIcons: document.querySelectorAll('.rail svg').length, railAgent: document.querySelectorAll('.rail-agent').length, railSettings: document.querySelectorAll('.rail-settings').length, railSettingsLast: !!gear && rail?.lastElementChild === gear, wfRows: document.querySelectorAll('.wf-row').length, hasTitlebar: !!document.querySelector('.titlebar'), hasCanvas: !!document.querySelector('.canvas'), hasStatus: !!document.querySelector('.statusbar') }; })()",
+            )) as {
+              titleProjects: number;
+              hasOldTitle: boolean;
+              rail: number;
+              railIcons: number;
+              railAgent: number;
+              railSettings: number;
+              railSettingsLast: boolean;
+              wfRows: number;
+              hasTitlebar: boolean;
+              hasCanvas: boolean;
+              hasStatus: boolean;
+            };
+            // 空配置冒烟：默认不带任何本机路径，资源接口应正常返回空结果而不是报错
+            const assetsInfo = (await win.webContents.executeJavaScript(
+              "window.api.listProjectAssets('comfy-img').then((a) => ({ exists: !!a.exists, folders: (a.folders || []).length, files: (a.files || []).length, emptyMessage: typeof a.message === 'string' && a.message.length > 0, hasUrl: (a.files || []).every((f) => typeof f.url === 'string' && f.url.startsWith('lrc-media://')) })).catch((e) => ({ error: String(e) }))",
+            )) as { exists?: boolean; folders?: number; files?: number; emptyMessage?: boolean; hasUrl?: boolean; error?: string };
+            const configInfo = (await win.webContents.executeJavaScript(
+              "window.api.getProjectConfig().then((c) => ({ builtins: (c.builtins || []).length, custom: (c.custom || []).length, blankLaunch: (c.builtins || []).every((b) => !b.launchPath && !b.script) })).catch((e) => ({ error: String(e) }))",
+            )) as { builtins?: number; custom?: number; blankLaunch?: boolean; error?: string };
+            log(`SMOKE_ASSETS ${JSON.stringify(assetsInfo)}`);
+            log(`SMOKE_CONFIG ${JSON.stringify(configInfo)}`);
+            log(`SMOKE_DOM ${JSON.stringify(info)}`);
+            const ok = info.titleProjects >= 9
+              && !info.hasOldTitle
+              && info.rail >= 9
+              && info.railIcons === 1
+              && info.railAgent === 0
+              && info.railSettings === 1
+              && info.railSettingsLast
+              && info.wfRows >= 1
+              && info.hasTitlebar
+              && info.hasCanvas
+              && info.hasStatus
+              && assetsInfo.exists === false
+              && (assetsInfo.folders ?? 0) === 0
+              && (assetsInfo.files ?? 0) === 0
+              && assetsInfo.emptyMessage === true
+              && !assetsInfo.error
+              && configInfo.builtins === 9
+              && configInfo.blankLaunch === true;
+            log(ok ? 'SMOKE_OK renderer-loaded' : `SMOKE_FAIL dom-mismatch ${JSON.stringify({ info, assetsInfo, configInfo })}`);
+            if (!ok) exitCode = 1;
+          } catch (err) {
+            log(`SMOKE_FAIL ${String(err)}`);
+            exitCode = 1;
+          }
+          try {
+            if (smokeUserDataDir) fs.rmSync(smokeUserDataDir, { recursive: true, force: true });
+          } catch {
+            /* 临时目录清理失败不影响冒烟结论 */
+          }
+          app.exit(exitCode);
+        })();
+      }, 400);
+    }
+  });
+
+  win.webContents.on('did-fail-load', (_e, code, desc) => {
+    log(`[SYS] did-fail-load ${code} ${desc}`);
+  });
+
+  return win;
+}
+
+ipcMain.handle('app:get-info', () => ({
+  name: app.getName(),
+  version: app.getVersion(),
+  platform: process.platform,
+  packaged: app.isPackaged,
+  dev: isDev,
+}));
+
+ipcMain.handle('clipboard:write', (_event, text: unknown) => {
+  clipboard.writeText(String(text ?? ''));
+  return true;
+});
+
+ipcMain.handle('window:minimize', (event) => {
+  BrowserWindow.fromWebContents(event.sender)?.minimize();
+});
+
+ipcMain.handle('window:toggle-maximize', (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win) return false;
+  if (win.isMaximized()) win.unmaximize();
+  else win.maximize();
+  return win.isMaximized();
+});
+
+ipcMain.handle('window:close', (event) => {
+  BrowserWindow.fromWebContents(event.sender)?.close();
+});
+
+ipcMain.handle('probe:comfy-img', async () => {
+  // 可选服务探测：仅在用户显式配置 LRC_COMFY_URL 时访问该地址，默认不请求任何本机端口
+  const base = (process.env.LRC_COMFY_URL || '').trim();
+  if (!base) return { running: false, status: 0 };
+  try {
+    const url = new URL('system_stats', base.endsWith('/') ? base : `${base}/`).toString();
+    const res = await fetch(url, { signal: AbortSignal.timeout(1500) });
+    try { await res.body?.cancel(); } catch { /* ignore */ }
+    return { running: res.ok, status: res.status };
+  } catch {
+    return { running: false, status: 0 };
+  }
+});
+
+ipcMain.handle('assets:list-project', (_event, projectId: unknown) => listProjectAssets(String(projectId ?? '')));
+ipcMain.handle('assets:thumbnail', (_event, filePath: unknown) => getFileThumbnail(filePath));
+ipcMain.handle('assets:open-file', (_event, filePath: unknown) => openAssetPath(filePath));
+
+ipcMain.handle('assets:list-folder', (_event, projectId: unknown, folderPath: unknown) =>
+  listFolderAssets(String(projectId ?? ''), String(folderPath ?? '')),
+);
+
+ipcMain.handle('supervisor:probe', (_event, projectId: unknown) => probeProject(projectId));
+
+ipcMain.handle('supervisor:action', (_event, projectId: unknown, action: unknown, payload: unknown) =>
+  supervisorAction(projectId, action, (payload && typeof payload === 'object' ? payload : undefined) as { script?: string; port?: string; model?: string } | undefined),
+);
+
+ipcMain.handle('embed:start', () => embedStart());
+ipcMain.handle('embed:pause', () => embedPause());
+ipcMain.handle('embed:status', () => embedStatus());
+ipcMain.handle('embed:tags', (_event, projectId: unknown) => embedTags(projectId));
+
+ipcMain.handle('workflows:rescan', (_event, projectId: unknown) => rescanWorkflows(projectId));
+ipcMain.handle('tags:defs', () => ensureTagDefs());
+ipcMain.handle('tags:save', (_event, tag: unknown, threshold?: unknown) => tagSaveDef(tag, threshold));
+ipcMain.handle('tags:delete', (_event, label: unknown) => tagDeleteDef(label));
+ipcMain.handle('embed:retag', (_event, projectId: unknown) => embedRetag(projectId));
+
+ipcMain.handle('file:start-drag', (event, paths: unknown) => startFileDrag(event.sender, paths));
+
+ipcMain.handle('custom:list', () => listCustomResources());
+ipcMain.handle('custom:add', (_event, name: unknown, resourcePath: unknown) => addCustomResource(name, resourcePath));
+ipcMain.handle('custom:update', (_event, id: unknown, patch: unknown) =>
+  updateCustomResource(id, (patch && typeof patch === 'object' ? patch : {}) as { name?: unknown; path?: unknown }),
+);
+ipcMain.handle('project:set-path', (_event, projectId: unknown, resourcePath: unknown) => setProjectPath(projectId, resourcePath));
+
+ipcMain.handle('projects:get', () => getProjectConfigView());
+ipcMain.handle('projects:save-builtin', (_event, id: unknown, patch: unknown) =>
+  saveBuiltinProjectSettings(id, (patch && typeof patch === 'object' ? patch : {}) as Record<string, unknown>),
+);
+ipcMain.handle('projects:add', (_event, payload: unknown) =>
+  addProjectSettings((payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>),
+);
+ipcMain.handle('projects:update', (_event, id: unknown, patch: unknown) =>
+  updateProjectSettings(id, (patch && typeof patch === 'object' ? patch : {}) as Record<string, unknown>),
+);
+ipcMain.handle('projects:delete', (_event, id: unknown) => deleteProjectSettings(id));
+
+ipcMain.handle('agent:get-config', () => buildAgentConfigView());
+ipcMain.handle('agent:save-config', (_event, patch: unknown) => saveAgentConfigPatch(patch));
+ipcMain.handle('agent:search-tags', (_event, query: unknown, limit: unknown) => agentSearchTags({
+  query: typeof query === 'string' ? query : '',
+  limit: typeof limit === 'number' ? limit : 10,
+}));
+
+app.whenReady().then(async () => {
+  if (!singleInstanceLock) return;
+  registerMediaProtocol();
+  Menu.setApplicationMenu(null);
+  if (!isSmoke) {
+    try {
+      await startAgentBridge();
+    } catch (err) {
+      log(`[AGENT] bridge start failed: ${String(err)}`);
+    }
+  }
+  if (!isAgentService) createWindow();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('before-quit', () => {
+  stopAgentBridge();
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

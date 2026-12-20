@@ -1,0 +1,493 @@
+#!/usr/bin/env node
+/**
+ * 本机资源管理器 · Agent CLI / MCP (stdio)
+ * 仅依赖 Node.js 内置模块。MCP 与 CLI 共用同一套工具桥（127.0.0.1 随机端口 + 启动令牌）。
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const SERVER_INFO = { name: 'local-resource-console', version: '0.1.0' };
+const TOOL_NAMES = ['list_projects', 'project_control', 'search_tags', 'find_resources'];
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function userDataDir() {
+  if (process.env.LRC_USER_DATA) return path.resolve(process.env.LRC_USER_DATA);
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+    return path.join(appData, '本机资源管理器');
+  }
+  return path.join(os.homedir(), '.config', '本机资源管理器');
+}
+
+function bridgeFile() {
+  return path.join(userDataDir(), 'agent-bridge.json');
+}
+
+function readBridgeInfo() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(bridgeFile(), 'utf8'));
+    if (!raw || typeof raw !== 'object') return null;
+    if (!Number.isInteger(raw.port) || raw.port <= 0 || raw.port > 65535) return null;
+    if (typeof raw.token !== 'string' || !raw.token) return null;
+    return raw;
+  } catch {
+    return null;
+  }
+}
+
+async function healthOk(info) {
+  if (!info) return false;
+  try {
+    const res = await fetch(`http://127.0.0.1:${info.port}/health`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return data?.ok === true && data?.service === 'local-resource-console-agent' && Number(data?.pid) === Number(info.pid);
+  } catch {
+    return false;
+  }
+}
+
+function appLaunch() {
+  const extraRaw = process.env.LRC_APP_ARGS;
+  let extraArgs = [];
+  if (extraRaw) {
+    try {
+      const parsed = JSON.parse(extraRaw);
+      if (Array.isArray(parsed) && parsed.every((v) => typeof v === 'string')) extraArgs = parsed;
+    } catch { /* ignore invalid override */ }
+  }
+  const envExe = process.env.LRC_APP_EXE;
+  if (envExe) {
+    const resolved = path.resolve(envExe);
+    return { command: resolved, args: extraArgs, cwd: process.env.LRC_APP_CWD || path.dirname(resolved) };
+  }
+  const candidates = [
+    // packaged: <install>/resources/agent/lrc-agent.mjs -> <install>/本机资源管理器.exe
+    path.resolve(__dirname, '..', '..', '本机资源管理器.exe'),
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs', 'local-resource-console', '本机资源管理器.exe') : '',
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    try {
+      if (fs.statSync(candidate).isFile()) return { command: candidate, args: extraArgs, cwd: path.dirname(candidate) };
+    } catch { /* next */ }
+  }
+  return null;
+}
+
+let startingBridge = null;
+
+async function ensureBridge() {
+  const existing = readBridgeInfo();
+  if (existing && await healthOk(existing)) return existing;
+  if (startingBridge) return startingBridge;
+  startingBridge = (async () => {
+    if (process.env.LRC_NO_AUTOSTART === '1') {
+      throw new Error(`未连接到本机资源管理器（缺少 ${bridgeFile()}）。请先启动应用，并确认 Agent 面板中的接入开关已打开。`);
+    }
+    const launch = appLaunch();
+    if (!launch) {
+      throw new Error('找不到本机资源管理器可执行文件。请先启动应用，或设置环境变量 LRC_APP_EXE 为应用 exe 的绝对路径。');
+    }
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    try {
+      const child = spawn(launch.command, [...launch.args, '--agent-service'], {
+        cwd: launch.cwd,
+        env,
+        detached: true,
+        stdio: 'ignore',
+        // 不能给 GUI 子进程设 windowsHide=true：Windows 会把该进程之后创建的窗口也保持在隐藏状态，
+        // 导致用户随后双击应用时，后台实例虽然收到 second-instance 却唤不出主窗口。
+        windowsHide: false,
+      });
+      child.on('error', () => { /* 由下面的健康检查统一报错 */ });
+      child.unref();
+    } catch (err) {
+      throw new Error(`无法启动本机资源管理器后台服务：${err?.message || err}`);
+    }
+    const deadline = Date.now() + 25000;
+    while (Date.now() < deadline) {
+      await sleep(250);
+      const info = readBridgeInfo();
+      if (info && await healthOk(info)) return info;
+    }
+    throw new Error('启动本机资源管理器后台服务超时。请手动启动应用后重试；若应用正在运行旧版本，请先更新并重启。');
+  })();
+  try {
+    return await startingBridge;
+  } finally {
+    startingBridge = null;
+  }
+}
+
+async function bridgeRequest(method, route, body, client, timeoutMs = 30000) {
+  let info = readBridgeInfo();
+  if (!info || !(await healthOk(info))) info = await ensureBridge();
+  let response;
+  try {
+    response = await fetch(`http://127.0.0.1:${info.port}${route}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${info.token}`,
+        'X-LRC-Client': client,
+        ...(body !== undefined ? { 'Content-Type': 'application/json; charset=utf-8' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    // 应用可能刚重启，重新读桥信息再给一次机会（不会重复启动运行类操作以外的请求）。
+    await sleep(200);
+    const retryInfo = readBridgeInfo();
+    if (!retryInfo || !(await healthOk(retryInfo))) await ensureBridge();
+    const live = readBridgeInfo();
+    if (!live || live.port === info.port) {
+      throw new Error(`连接本机资源管理器失败：${err?.name === 'TimeoutError' ? '请求超时' : String(err?.message || err)}`);
+    }
+    response = await fetch(`http://127.0.0.1:${live.port}${route}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${live.token}`,
+        'X-LRC-Client': client,
+        ...(body !== undefined ? { 'Content-Type': 'application/json; charset=utf-8' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  }
+  let data = null;
+  try { data = await response.json(); } catch { /* non-json */ }
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.message || `本机资源管理器返回 HTTP ${response.status}`);
+  }
+  return data;
+}
+
+/* ============================================================
+ * MCP tools
+ * ============================================================ */
+
+const TOOLS = [
+  {
+    name: 'list_projects',
+    description: '列出本机资源管理器中的项目（含项目 id、名称、启动脚本/路径、资源根目录、是否运行中）。先调用它拿到可用 project 值。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        include_hidden: { type: 'boolean', description: '是否列出在应用里设为隐藏的项目，默认 true' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'project_control',
+    description: '查看或运行本机项目：status 只探测状态；start 按「项目设置」里配置的启动脚本启动；stop 停止本应用启动的进程。project 可传项目 id 或显示名。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: '项目 id 或显示名，例如 comfy-img 或 生图' },
+        action: { type: 'string', enum: ['status', 'start', 'stop'], description: '要执行的动作' },
+        script: { type: 'string', description: '保留参数（兼容旧客户端）；启停入口以「项目设置」中配置的启动脚本为准' },
+        port: { type: 'string', description: '保留参数（兼容旧客户端），当前版本不参与启停' },
+        model: { type: 'string', description: '保留参数（兼容旧客户端），当前版本不参与启停' },
+      },
+      required: ['project', 'action'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'search_tags',
+    description: '搜索 EmbeddingGemma 2 的媒体标签，返回标签、资源数量以及各项目分布。可先搜标签，再用 find_resources 取实际资源路径。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '标签关键词，可省 #；省略则返回高频标签' },
+        project: { type: 'string', description: '可选：只在该项目内汇总，可传 id 或名称' },
+        limit: { type: 'number', description: '最多返回多少标签，1–100，默认 30' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'find_resources',
+    description: '按媒体标签和/或文件名关键词查找真实资源，返回可读取的绝对路径、file URL、所属项目、标签与大小/时间。标签默认全部命中，可设 match=any。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: '可选：项目 id 或名称；省略则搜索全部未隐藏项目' },
+        tags: { type: 'array', items: { type: 'string' }, description: '标签数组，例如 ["风景","国风"]；可省 #' },
+        query: { type: 'string', description: '可选：文件名/相对路径/标签中的文本词，多个词按 AND 匹配' },
+        match: { type: 'string', enum: ['all', 'any'], description: '多个标签之间全部命中(all，默认)或任一命中(any)' },
+        kind: { type: 'string', enum: ['image', 'video', 'audio', 'design', 'model', 'file'], description: '可选：资源类型' },
+        limit: { type: 'number', description: '每页条数，1–100，默认 20' },
+        offset: { type: 'number', description: '分页偏移，默认 0' },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+async function callMcpTool(name, args = {}) {
+  if (name === 'list_projects') {
+    const include = args.include_hidden === false ? '0' : '1';
+    return bridgeRequest('GET', `/v1/projects?includeHidden=${include}`, undefined, 'mcp', 60000);
+  }
+  if (name === 'project_control') {
+    if (!args.project) throw new Error('缺少 project 参数');
+    if (!['status', 'start', 'stop'].includes(args.action)) throw new Error('action 只支持 status / start / stop');
+    return bridgeRequest('POST', '/v1/project-control', {
+      projectId: String(args.project),
+      action: args.action,
+      ...(typeof args.script === 'string' && args.script ? { script: args.script } : {}),
+      ...(typeof args.port === 'string' && args.port ? { port: args.port } : {}),
+      ...(typeof args.model === 'string' && args.model ? { model: args.model } : {}),
+    }, 'mcp', 180000);
+  }
+  if (name === 'search_tags') {
+    return bridgeRequest('POST', '/v1/tags/search', {
+      ...(typeof args.query === 'string' ? { query: args.query } : {}),
+      ...(typeof args.project === 'string' ? { projectId: args.project } : {}),
+      ...(Number.isFinite(Number(args.limit)) ? { limit: Number(args.limit) } : {}),
+    }, 'mcp');
+  }
+  if (name === 'find_resources') {
+    return bridgeRequest('POST', '/v1/resources/search', {
+      ...(typeof args.project === 'string' && args.project ? { projectId: args.project } : {}),
+      ...(Array.isArray(args.tags) ? { tags: args.tags.map((v) => String(v)) } : {}),
+      ...(typeof args.query === 'string' ? { query: args.query } : {}),
+      ...(typeof args.match === 'string' ? { match: args.match } : {}),
+      ...(typeof args.kind === 'string' && args.kind ? { kind: args.kind } : {}),
+      ...(Number.isFinite(Number(args.limit)) ? { limit: Number(args.limit) } : {}),
+      ...(Number.isFinite(Number(args.offset)) ? { offset: Number(args.offset) } : {}),
+    }, 'mcp');
+  }
+  throw new Error(`未知工具「${name}」；可用：${TOOL_NAMES.join(', ')}`);
+}
+
+function sendMcp(message) {
+  process.stdout.write(JSON.stringify(message) + '\n');
+}
+
+async function handleMcpRequest(msg) {
+  const { id, method, params } = msg;
+  if (method === 'initialize') {
+    const ver = params?.protocolVersion || '2025-06-18';
+    return {
+      jsonrpc: '2.0', id,
+      result: {
+        protocolVersion: ver,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: SERVER_INFO,
+        instructions: '本机资源管理器：先 list_projects 获取项目 id/名称；用 project_control 的 status/start/stop 查看或运行项目；用 search_tags 搜索媒体标签，再用 find_resources 取真实绝对路径（可直接交给 read_image 或文件工具）。当本机资源管理器未启动时，首次调用会自动启动后台服务。',
+      },
+    };
+  }
+  if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
+  if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
+  if (method === 'tools/call') {
+    const name = params?.name;
+    const args = params?.arguments || {};
+    try {
+      const payload = await callMcpTool(name, args);
+      return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(payload) }], isError: false } };
+    } catch (err) {
+      return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: `错误：${err?.message || err}` }], isError: true } };
+    }
+  }
+  return { jsonrpc: '2.0', id: id ?? null, error: { code: -32601, message: `Method not found: ${method}` } };
+}
+
+function runMcp() {
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', (line) => {
+    const text = line.trim();
+    if (!text) return;
+    let msg;
+    try { msg = JSON.parse(text); } catch {
+      sendMcp({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+      return;
+    }
+    if (msg.id === undefined || msg.id === null) {
+      // notifications/initialized、notifications/cancelled 等 JSON-RPC 通知不回复
+      return;
+    }
+    void handleMcpRequest(msg)
+      .then((reply) => sendMcp(reply))
+      .catch((err) => sendMcp({ jsonrpc: '2.0', id: msg.id ?? null, error: { code: -32603, message: String(err?.message || err) } }));
+  });
+  rl.on('close', () => process.exit(0));
+  process.on('uncaughtException', (err) => {
+    process.stderr.write(`[lrc-agent] uncaught: ${err?.stack || err}\n`);
+  });
+  return new Promise(() => { /* keep process alive until stdin closes */ });
+}
+
+/* ============================================================
+ * CLI
+ * ============================================================ */
+
+const BOOLEAN_FLAGS = new Set(['json', 'any', 'visible', 'hidden', 'help']);
+const MULTI_FLAGS = new Set(['tag']);
+
+function parseCli(tokens) {
+  const opts = { _: [] };
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token === '-h') { opts.help = true; continue; }
+    if (!token.startsWith('--')) { opts._.push(token); continue; }
+    const eq = token.indexOf('=');
+    const key = (eq >= 0 ? token.slice(2, eq) : token.slice(2)).replace(/-/g, '_');
+    if (BOOLEAN_FLAGS.has(key)) { opts[key] = true; continue; }
+    let value;
+    if (eq >= 0) value = token.slice(eq + 1);
+    else {
+      if (i + 1 >= tokens.length) throw new Error(`参数 --${key} 缺少值`);
+      value = tokens[++i];
+    }
+    if (MULTI_FLAGS.has(key)) (opts[key] ||= []).push(value);
+    else opts[key] = value;
+  }
+  return opts;
+}
+
+function numberOpt(value) {
+  if (value === undefined || value === null || value === '') return undefined;
+  const n = Number(value);
+  if (!Number.isFinite(n)) throw new Error(`需要数字，收到 ${value}`);
+  return n;
+}
+
+function printHumanProjects(result) {
+  console.log(`项目 ${result.projects.length} 个 · 运行中 ${result.runningCount} 个`);
+  for (const p of result.projects) {
+    const flags = [p.running ? '运行中' : '未运行'];
+    if (p.hidden) flags.push('已隐藏');
+    if (p.source === 'custom-resource') flags.push('自定义资源');
+    console.log(`${p.running ? '●' : '○'} ${p.name}  [${p.id}]  ${flags.join(' · ')}`);
+    if (p.resourceDir) console.log(`    资源：${p.resourceDir}${p.resourceRootExists ? '' : '  (未找到)'}`);
+    if (p.script) console.log(`    脚本：${p.script}`);
+    else if (p.launchPath) console.log(`    启动：${p.launchPath}`);
+    if (p.detail) console.log(`    详情：${p.detail}`);
+  }
+}
+
+function printHumanTags(result) {
+  console.log(`标签 ${result.totalTags} 个 · 已索引资源 ${result.totalResources} 个路径${result.query ? ` · 匹配当前搜索 ${result.matchedTags} 个` : ''}`);
+  for (const tag of result.tags) {
+    const where = tag.projects.map((p) => `${p.name} ${p.count}`).join('、');
+    console.log(`${tag.label}  ${tag.count} 次${where ? `  (${where})` : ''}`);
+  }
+}
+
+function printHumanResources(result) {
+  console.log(`找到 ${result.total} 个资源${result.total ? ` · 本页 ${result.returned} 个（offset ${result.offset}${result.hasMore ? '，还有更多' : ''}）` : ''}`);
+  result.results.forEach((item, index) => {
+    console.log(`${result.offset + index + 1}. [${item.projectName}] ${item.relativePath}  (${item.kind}, ${item.size} B)`);
+    console.log(`   标签：${item.tags.join(' ') || '（无）'}`);
+    console.log(`   路径：${item.path}`);
+  });
+}
+
+const HELP = `本机资源管理器 · Agent CLI（与 MCP 共用同一工具桥）
+
+用法：
+  node lrc-agent.mjs <命令> [选项]
+
+命令：
+  projects [--visible] [--json]                 列出项目、资源根和运行状态
+  status <项目> [--json]                        只探测运行状态
+  start <项目> [--json]                       按「项目设置」中配置的启动脚本启动
+  stop <项目> [--json]
+  tags [关键词] [--project <项目>] [--limit N] [--json]
+                                                搜索 EmbeddingGemma 2 媒体标签
+  search [--tag <标签>]... [--project <项目>] [--query <文本>] [--any]
+         [--kind image|video|audio|design|model|file] [--limit N] [--offset N] [--json]
+                                                按标签/文件名查真实资源路径
+  mcp                                           以 stdio JSON-RPC 提供 MCP 工具（给 DSH 连接）
+  health [--json]                               查看本地桥是否在线
+  help                                          显示本帮助
+
+项目可传 id 或显示名（如 comfy-img / 生图）。省略 --project 的标签搜索覆盖所有未隐藏项目。
+MCP 工具：list_projects · project_control · search_tags · find_resources。
+若应用未启动，首次调用会尝试自动启动其后台服务（--agent-service）。
+`;
+
+async function runCli(argv) {
+  const [command = 'help', ...rest] = argv;
+  if (command === 'help' || command === '--help' || command === '-h') { console.log(HELP); return; }
+  if (command === 'mcp') { await runMcp(); return; }
+  const opts = parseCli(rest);
+  if (command === 'projects') {
+    const include = opts.visible ? '0' : '1';
+    const result = await bridgeRequest('GET', `/v1/projects?includeHidden=${include}`, undefined, 'cli', 90000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else printHumanProjects(result);
+    return;
+  }
+  if (command === 'health') {
+    const info = readBridgeInfo();
+    if (!info || !(await healthOk(info))) {
+      console.error('本地桥未连接：请先启动本机资源管理器。');
+      process.exitCode = 1;
+      return;
+    }
+    const result = { ok: true, port: info.port, pid: info.pid, startedAt: info.startedAt, userData: userDataDir() };
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else console.log(`本地桥在线 · 127.0.0.1:${info.port} · PID ${info.pid} · 数据 ${userDataDir()}`);
+    return;
+  }
+  if (command === 'status' || command === 'start' || command === 'stop') {
+    const project = opts._[0];
+    if (!project) throw new Error(`用法：${command} <项目 id 或名称>`);
+    const body = {
+      projectId: project,
+      action: command === 'status' ? 'status' : command,
+      ...(typeof opts.script === 'string' && opts.script ? { script: opts.script } : {}),
+      ...(typeof opts.port === 'string' && opts.port ? { port: opts.port } : {}),
+      ...(typeof opts.model === 'string' && opts.model ? { model: opts.model } : {}),
+    };
+    const result = await bridgeRequest('POST', '/v1/project-control', body, 'cli', 180000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else console.log(`${result.name}  [${result.projectId}]  ${result.running ? '运行中' : '未运行'}${result.message ? ` · ${result.message}` : ''}${result.detail ? ` · ${result.detail}` : ''}`);
+    return;
+  }
+  if (command === 'tags') {
+    const result = await bridgeRequest('POST', '/v1/tags/search', {
+      ...(opts._[0] ? { query: opts._[0] } : {}),
+      ...(opts.project ? { projectId: opts.project } : {}),
+      ...(numberOpt(opts.limit) !== undefined ? { limit: numberOpt(opts.limit) } : {}),
+    }, 'cli');
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else printHumanTags(result);
+    return;
+  }
+  if (command === 'search' || command === 'find') {
+    const result = await bridgeRequest('POST', '/v1/resources/search', {
+      ...(opts.project ? { projectId: opts.project } : {}),
+      ...(opts.tag && opts.tag.length ? { tags: opts.tag } : {}),
+      ...(opts.query || opts._[0] ? { query: String(opts.query || opts._[0]) } : {}),
+      ...(opts.any ? { match: 'any' } : {}),
+      ...(opts.kind ? { kind: opts.kind } : {}),
+      ...(numberOpt(opts.limit) !== undefined ? { limit: numberOpt(opts.limit) } : {}),
+      ...(numberOpt(opts.offset) !== undefined ? { offset: numberOpt(opts.offset) } : {}),
+    }, 'cli', 90000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else printHumanResources(result);
+    return;
+  }
+  throw new Error(`未知命令「${command}」。运行 node lrc-agent.mjs help 查看用法。`);
+}
+
+runCli(process.argv.slice(2)).catch((err) => {
+  process.stderr.write(`[lrc-agent] ${err?.message || err}\n`);
+  process.exitCode = 1;
+});

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1000" width="800" height="1000" role="img" aria-label="Sample pastel illustration of floating translucent orbs">
+  <defs>
+    <linearGradient id="orbsBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#20233f"/>
+      <stop offset="0.5" stop-color="#3b2f63"/>
+      <stop offset="1" stop-color="#6d4a78"/>
+    </linearGradient>
+    <radialGradient id="orbPink" cx="0.35" cy="0.3" r="0.75">
+      <stop offset="0" stop-color="#ffe0ee"/>
+      <stop offset="0.45" stop-color="#ff8fbd"/>
+      <stop offset="1" stop-color="#b8438e"/>
+    </radialGradient>
+    <radialGradient id="orbMint" cx="0.35" cy="0.3" r="0.75">
+      <stop offset="0" stop-color="#e4fff5"/>
+      <stop offset="0.45" stop-color="#7fe3c4"/>
+      <stop offset="1" stop-color="#2d8f9e"/>
+    </radialGradient>
+    <radialGradient id="orbViolet" cx="0.35" cy="0.3" r="0.78">
+      <stop offset="0" stop-color="#f1e5ff"/>
+      <stop offset="0.45" stop-color="#a78bfa"/>
+      <stop offset="1" stop-color="#553aa3"/>
+    </radialGradient>
+    <radialGradient id="orbPeach" cx="0.35" cy="0.3" r="0.75">
+      <stop offset="0" stop-color="#fff3df"/>
+      <stop offset="0.45" stop-color="#ffc08a"/>
+      <stop offset="1" stop-color="#d46f5c"/>
+    </radialGradient>
+  </defs>
+  <rect width="800" height="1000" fill="url(#orbsBg)"/>
+  <circle cx="158" cy="160" r="176" fill="url(#orbViolet)" opacity="0.72"/>
+  <circle cx="520" cy="690" r="252" fill="url(#orbPink)" opacity="0.78"/>
+  <circle cx="638" cy="250" r="116" fill="url(#orbMint)" opacity="0.84"/>
+  <circle cx="206" cy="660" r="134" fill="url(#orbPeach)" opacity="0.82"/>
+  <circle cx="372" cy="852" r="52" fill="url(#orbViolet)" opacity="0.8"/>
+  <circle cx="690" cy="890" r="34" fill="url(#orbMint)" opacity="0.7"/>
+  <g fill="none" stroke="#ffffff" stroke-width="2" opacity="0.32">
+    <circle cx="158" cy="160" r="218"/><circle cx="520" cy="690" r="292"/><circle cx="206" cy="660" r="170"/>
+  </g>
+  <g fill="#fff" opacity="0.7">
+    <circle cx="100" cy="96" r="4"/><circle cx="292" cy="70" r="3"/><circle cx="704" cy="430" r="3.4"/><circle cx="86" cy="436" r="2.6"/>
+  </g>
+  <rect x="34" y="912" width="732" height="62" rx="31" fill="#14162c" opacity="0.55"/>
+  <text x="60" y="950" fill="#fff1fa" font-family="Segoe UI, Arial, sans-serif" font-size="22" letter-spacing="5" opacity="0.92">SAMPLE · PASTEL ORBS</text>
+</svg>

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540" role="img" aria-label="Sample storyboard frame one: a lone figure at sunrise">
+  <defs>
+    <linearGradient id="sb1Sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a2550"/>
+      <stop offset="0.55" stop-color="#7a4d86"/>
+      <stop offset="0.82" stop-color="#f08f78"/>
+      <stop offset="1" stop-color="#ffd29a"/>
+    </linearGradient>
+    <linearGradient id="sb1Hills" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2c2450"/>
+      <stop offset="1" stop-color="#15142e"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="540" fill="url(#sb1Sky)"/>
+  <circle cx="668" cy="304" r="88" fill="#ffe6ad" opacity="0.96"/>
+  <circle cx="668" cy="304" r="128" fill="#ffe6ad" opacity="0.16"/>
+  <g fill="#fff3e0" opacity="0.75">
+    <circle cx="124" cy="96" r="2.4"/><circle cx="244" cy="148" r="1.6"/><circle cx="390" cy="78" r="2"/><circle cx="822" cy="112" r="1.8"/>
+  </g>
+  <path d="M0 392 C150 330 280 370 412 342 C560 310 688 364 960 322 L960 540 L0 540 Z" fill="url(#sb1Hills)"/>
+  <path d="M0 438 C182 398 322 452 488 414 C650 378 784 432 960 400 L960 540 L0 540 Z" fill="#121126"/>
+  <path d="M414 540 C436 486 462 446 506 408 C540 446 560 488 586 540 Z" fill="#f3b98f" opacity="0.38"/>
+  <g fill="#121126">
+    <circle cx="504" cy="372" r="17"/>
+    <path d="M484 386 C484 404 498 418 504 436 C510 418 524 404 524 386 C514 396 494 396 484 386 Z"/>
+  </g>
+  <rect x="32" y="28" width="250" height="34" rx="17" fill="#101126" opacity="0.55"/>
+  <text x="50" y="50" fill="#fff1e6" font-family="Segoe UI, Arial, sans-serif" font-size="14" letter-spacing="3">SAMPLE STORYBOARD · 01</text>
+  <text x="930" y="514" text-anchor="end" fill="#fff1e6" font-family="Segoe UI, Arial, sans-serif" font-size="12" letter-spacing="2" opacity="0.8">DEMO FRAME · SYNTHETIC</text>
+</svg>

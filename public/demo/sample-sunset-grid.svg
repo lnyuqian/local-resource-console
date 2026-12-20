@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 1000" width="800" height="1000" role="img" aria-label="Sample synthwave sunset over a perspective grid">
+  <defs>
+    <linearGradient id="sunsetSky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#170b33"/>
+      <stop offset="0.5" stop-color="#5b1e68"/>
+      <stop offset="0.82" stop-color="#e0566d"/>
+      <stop offset="1" stop-color="#ffb15c"/>
+    </linearGradient>
+    <linearGradient id="sunsetSun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe58a"/>
+      <stop offset="0.6" stop-color="#ff8e6e"/>
+      <stop offset="1" stop-color="#ff4f9a"/>
+    </linearGradient>
+    <clipPath id="sunsetClip"><rect width="800" height="1000"/></clipPath>
+  </defs>
+  <g clip-path="url(#sunsetClip)">
+    <rect width="800" height="1000" fill="url(#sunsetSky)"/>
+    <circle cx="400" cy="470" r="158" fill="url(#sunsetSun)"/>
+    <g fill="#5b1e68" opacity="0.86">
+      <rect x="236" y="430" width="328" height="10" rx="5"/>
+      <rect x="236" y="468" width="328" height="15" rx="7"/>
+      <rect x="236" y="512" width="328" height="21" rx="10"/>
+      <rect x="236" y="556" width="328" height="28" rx="12"/>
+    </g>
+    <g fill="#2a1140">
+      <path d="M0 640 L118 560 L214 630 L332 540 L470 650 L606 548 L720 630 L800 588 L800 690 L0 690 Z"/>
+    </g>
+    <rect y="690" width="800" height="310" fill="#120822"/>
+    <g stroke="#ff5fa2" stroke-width="3" opacity="0.9">
+      <path d="M0 742 L800 742"/><path d="M0 800 L800 800"/><path d="M0 876 L800 876"/><path d="M0 970 L800 970"/>
+    </g>
+    <g stroke="#59e3ff" stroke-width="3" opacity="0.8">
+      <path d="M400 690 L40 1000"/><path d="M400 690 L160 1000"/><path d="M400 690 L280 1000"/><path d="M400 690 L360 1000"/>
+      <path d="M400 690 L440 1000"/><path d="M400 690 L520 1000"/><path d="M400 690 L640 1000"/><path d="M400 690 L760 1000"/>
+    </g>
+    <circle cx="400" cy="690" r="5" fill="#fff3b0"/>
+    <text x="40" y="84" fill="#ffe6f4" font-family="Segoe UI, Arial, sans-serif" font-size="24" letter-spacing="6" opacity="0.9">SAMPLE · SUNSET GRID</text>
+    <text x="40" y="110" fill="#f7b6d5" font-family="Segoe UI, Arial, sans-serif" font-size="13" letter-spacing="2" opacity="0.85">synthetic placeholder artwork</text>
+  </g>
+</svg>

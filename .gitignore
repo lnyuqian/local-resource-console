@@ -1,0 +1,32 @@
+# 依赖与构建产物
+node_modules/
+dist/
+dist-electron/
+release/
+coverage/
+
+# 本地环境、日志与编辑器文件
+*.log
+npm-debug.log*
+.env
+.env.*
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+__pycache__/
+*.py[cod]
+
+# 运行期用户数据（默认写入 userData，或 LRC_USER_DATA 指定的目录）
+project-config.json
+custom-resources.json
+path-overrides.json
+project-path-overrides.json
+agent-config.json
+agent-bridge.json
+supervisor-state.json
+embed/
+
+# 工具生成的标签结果
+data/workflow-tags*.json

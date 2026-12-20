@@ -1,0 +1,85 @@
+{
+  "name": "local-resource-console",
+  "productName": "本机资源管理器",
+  "version": "0.1.0",
+  "description": "本机资源管理器 · 可配置的本地 AI 工作流与媒体资源控制台",
+  "author": "Local Resource Console contributors",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "dist-electron/main.cjs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lnyuqian/local-resource-console.git"
+  },
+  "homepage": "https://github.com/lnyuqian/local-resource-console#readme",
+  "bugs": {
+    "url": "https://github.com/lnyuqian/local-resource-console/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "concurrently \"vite --port 5180 --strictPort\" \"tsc -w -p electron/tsconfig.json\" \"wait-on tcp:5180 && wait-on dist-electron/main.cjs && wait-on dist-electron/preload.cjs && node scripts/dev-electron.cjs\"",
+    "build": "tsc --noEmit -p tsconfig.json && vite build && tsc -p electron/tsconfig.json",
+    "dist": "npm run build && electron-builder --win --x64",
+    "smoke": "node scripts/smoke.cjs",
+    "verify": "npm run build && npm run smoke && node scripts/verify-agent-e2e.cjs"
+  },
+  "build": {
+    "appId": "io.github.localresourceconsole.app",
+    "asar": true,
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "build/**/*",
+      "data/media-taxonomy.json",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "本机资源管理器",
+      "artifactName": "LocalResourceConsole-Setup-${version}.${ext}",
+      "uninstallDisplayName": "本机资源管理器",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico"
+    },
+    "extraResources": [
+      {
+        "from": "agent",
+        "to": "agent"
+      },
+      {
+        "from": "tools/embed_index.py",
+        "to": "tools/embed_index.py"
+      },
+      {
+        "from": "data/media-taxonomy.json",
+        "to": "data/media-taxonomy.json"
+      }
+    ]
+  },
+  "devDependencies": {
+    "@types/node": "^24.12.0",
+    "concurrently": "^9.2.1",
+    "electron": "^40.8.0",
+    "electron-builder": "^26.8.1",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.1",
+    "wait-on": "^9.0.4"
+  }
+}

@@ -1,0 +1,332 @@
+/* Agent CLI / MCP 真实端到端校验：
+ * 用隔离 userData 启动构建后的 Electron 后台服务，真实执行启停、标签检索、开关拒绝与自动拉起。
+ * 用法：node scripts/verify-agent-e2e.cjs（先 npm run build）
+ */
+const { spawn, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '..');
+const ELECTRON = path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
+const AGENT = path.join(ROOT, 'agent', 'lrc-agent.mjs');
+const PROJECT_ID = 'proj-lrc-agent-e2e';
+const TEMP = path.join(os.tmpdir(), `lrc-agent-e2e-${process.pid}-${Date.now()}`);
+const USER_DATA = path.join(TEMP, 'userData');
+const RESOURCES = path.join(TEMP, 'resources');
+const checks = [];
+const cleanupPids = new Set();
+const originalPath = process.env.PATH;
+
+function record(name, ok, detail) {
+  checks.push({ name, ok: !!ok, detail });
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name} :: ${JSON.stringify(detail)}`);
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitFor(fn, timeoutMs = 30000, intervalMs = 200) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError = null;
+  while (Date.now() < deadline) {
+    try {
+      const value = await fn();
+      if (value) return value;
+    } catch (err) { lastError = err; }
+    await sleep(intervalMs);
+  }
+  throw new Error(`waitFor timeout${lastError ? `: ${lastError.message}` : ''}`);
+}
+
+function killTree(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  try { spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 8000 }); } catch { /* ignore */ }
+}
+
+function isAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (err) { return err?.code === 'EPERM'; }
+}
+
+function cleanEnv(extra = {}) {
+  const env = { ...process.env, ...extra };
+  delete env.ELECTRON_RUN_AS_NODE;
+  return env;
+}
+
+function runCli(args, extraEnv = {}, timeoutMs = 40000) {
+  return new Promise((resolve) => {
+    const env = cleanEnv({ LRC_USER_DATA: USER_DATA, LRC_NO_AUTOSTART: '1', ...extraEnv });
+    if (extraEnv.LRC_NO_AUTOSTART === undefined && extraEnv.LRC_APP_EXE) delete env.LRC_NO_AUTOSTART;
+    const child = spawn(process.execPath, [AGENT, ...args], { cwd: ROOT, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; killTree(child.pid); }, timeoutMs);
+    child.stdout.setEncoding('utf8'); child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.setEncoding('utf8'); child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (err) => { stderr += String(err); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      let json = null;
+      try { json = JSON.parse(stdout); } catch { /* text output */ }
+      resolve({ code, stdout, stderr, json, timedOut });
+    });
+  });
+}
+
+class McpClient {
+  constructor() {
+    this.nextId = 1;
+    this.pending = new Map();
+    this.buffer = '';
+    this.stderr = '';
+    this.child = spawn(process.execPath, [AGENT, 'mcp'], {
+      cwd: ROOT,
+      env: cleanEnv({ LRC_USER_DATA: USER_DATA, LRC_NO_AUTOSTART: '1' }),
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    this.child.stdout.setEncoding('utf8');
+    this.child.stderr.setEncoding('utf8');
+    this.child.stderr.on('data', (d) => { this.stderr += d; });
+    this.child.stdout.on('data', (d) => {
+      this.buffer += d;
+      while (this.buffer.includes('\n')) {
+        const idx = this.buffer.indexOf('\n');
+        const line = this.buffer.slice(0, idx).trim();
+        this.buffer = this.buffer.slice(idx + 1);
+        if (!line) continue;
+        let msg;
+        try { msg = JSON.parse(line); } catch { continue; }
+        if (msg.id !== undefined && this.pending.has(msg.id)) {
+          const { resolve, reject, timer } = this.pending.get(msg.id);
+          this.pending.delete(msg.id);
+          clearTimeout(timer);
+          if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+          else resolve(msg.result);
+        }
+      }
+    });
+  }
+
+  request(method, params, timeoutMs = 40000) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`MCP timeout: ${method}`)); }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) })}\n`);
+    });
+  }
+
+  notify(method, params) {
+    this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, ...(params === undefined ? {} : { params }) })}\n`);
+  }
+
+  async callTool(name, args) {
+    const result = await this.request('tools/call', { name, arguments: args });
+    let payload = null;
+    try { payload = JSON.parse(result.content[0].text); } catch { payload = result.content[0].text; }
+    return { isError: !!result.isError, payload, raw: result };
+  }
+
+  close() {
+    try { this.child.stdin.end(); } catch { /* ignore */ }
+    killTree(this.child.pid);
+  }
+}
+
+function prepareFixtures() {
+  fs.mkdirSync(USER_DATA, { recursive: true });
+  fs.mkdirSync(path.join(RESOURCES, 'sub'), { recursive: true });
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  fs.writeFileSync(path.join(RESOURCES, '风景.png'), png);
+  fs.writeFileSync(path.join(RESOURCES, '人物.png'), png);
+  fs.writeFileSync(path.join(RESOURCES, 'sub', '国风建筑.png'), png);
+  fs.writeFileSync(path.join(RESOURCES, '片段.wav'), 'RIFF-mock-audio');
+  const now = new Date();
+  [['风景.png', 3], ['人物.png', 2], ['sub/国风建筑.png', 1], ['片段.wav', 4]].forEach(([rel, sec]) => {
+    const t = new Date(now.getTime() - sec * 1000);
+    try { fs.utimesSync(path.join(RESOURCES, rel.replace(/\//g, path.sep)), t, t); } catch { /* ignore */ }
+  });
+  fs.writeFileSync(path.join(TEMP, 'keepalive.cmd'), '@echo off\r\ntitle lrc-agent-e2e-service\r\nping -n 180 127.0.0.1 >nul\r\n');
+  const builtins = {};
+  for (const id of ['comfy-img', 'comfy-h3', 'ace', 'voxcpm', 'sa3', 'tango', 'llama', 'docker', 'n8n']) builtins[id] = { hidden: true };
+  fs.writeFileSync(path.join(USER_DATA, 'project-config.json'), JSON.stringify({
+    version: 1,
+    builtins,
+    custom: [{
+      id: PROJECT_ID,
+      name: 'Agent 测试项目',
+      script: path.join(TEMP, 'keepalive.cmd'),
+      launchPath: RESOURCES,
+      resourceDir: RESOURCES,
+      hidden: false,
+    }],
+  }, null, 2));
+  fs.writeFileSync(path.join(USER_DATA, 'agent-config.json'), JSON.stringify({
+    version: 1, name: '测试助手', mcpEnabled: true, cliEnabled: true, tagSearchEnabled: true,
+  }, null, 2));
+  const indexDir = path.join(USER_DATA, 'embed', 'index', PROJECT_ID);
+  fs.mkdirSync(indexDir, { recursive: true });
+  fs.writeFileSync(path.join(indexDir, 'tags.json'), JSON.stringify({
+    byPath: {
+      '风景.png': ['#风景', '#自然'],
+      '人物.png': ['#人物', '#自然'],
+      'sub/国风建筑.png': ['#风景', '#国风', '#建筑'],
+      'sub/不存在.png': ['#风景'],
+      '片段.wav': ['#音效', '#风景'],
+    },
+    counts: { '#风景': 4, '#自然': 2, '#人物': 1, '#国风': 1, '#建筑': 1, '#音效': 1 },
+    updatedAt: Date.now(),
+    root: RESOURCES,
+  }, null, 2));
+}
+
+async function bridgeHealth(userData = USER_DATA) {
+  try {
+    const info = JSON.parse(fs.readFileSync(path.join(userData, 'agent-bridge.json'), 'utf8'));
+    const res = await fetch(`http://127.0.0.1:${info.port}/health`, { signal: AbortSignal.timeout(1200) });
+    const data = await res.json();
+    if (data?.ok && data.service === 'local-resource-console-agent' && Number(data.pid) === Number(info.pid)) return info;
+  } catch { /* not ready */ }
+  return null;
+}
+
+function readBridge(userData = USER_DATA) {
+  return JSON.parse(fs.readFileSync(path.join(userData, 'agent-bridge.json'), 'utf8'));
+}
+
+function writeAgentConfig(patch) {
+  const current = JSON.parse(fs.readFileSync(path.join(USER_DATA, 'agent-config.json'), 'utf8'));
+  fs.writeFileSync(path.join(USER_DATA, 'agent-config.json'), JSON.stringify({ ...current, ...patch }, null, 2));
+}
+
+async function rawRequest(route, options = {}) {
+  const info = readBridge();
+  return fetch(`http://127.0.0.1:${info.port}${route}`, {
+    ...options,
+    headers: { ...(options.headers || {}), ...(options.withAuth === false ? {} : { Authorization: `Bearer ${info.token}`, 'X-LRC-Client': 'cli' }) },
+  });
+}
+
+async function main() {
+  if (!fs.existsSync(ELECTRON)) throw new Error(`Electron 构建缺失：${ELECTRON}`);
+  if (!fs.existsSync(path.join(ROOT, 'dist-electron', 'main.cjs'))) throw new Error('请先 npm run build');
+  prepareFixtures();
+
+  let manual = null;
+  let manualLogs = '';
+  let mcp = null;
+  try {
+    manual = spawn(ELECTRON, [ROOT, '--agent-service'], {
+      cwd: ROOT,
+      env: cleanEnv({ LRC_USER_DATA: USER_DATA }),
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    cleanupPids.add(manual.pid);
+    manual.stdout.setEncoding('utf8'); manual.stdout.on('data', (d) => { manualLogs += d; });
+    manual.stderr.setEncoding('utf8'); manual.stderr.on('data', (d) => { manualLogs += d; });
+    const info = await waitFor(() => bridgeHealth(), 30000);
+    const health = await (await fetch(`http://127.0.0.1:${info.port}/health`)).json();
+    record('隔离后台服务启动并写出受令牌保护的本地桥', health.ok === true && health.pid === info.pid && info.token.length >= 32 && manual.exitCode === null, { pid: info.pid, port: info.port, service: health.service });
+
+    const unauth = await fetch(`http://127.0.0.1:${info.port}/v1/projects`);
+    const unauthBody = await unauth.json();
+    record('缺少令牌的本地桥调用被 401 拒绝', unauth.status === 401 && unauthBody.error === 'UNAUTHORIZED', { status: unauth.status, error: unauthBody.error });
+
+    const projects = await runCli(['projects', '--visible', '--json']);
+    record('CLI projects 返回隔离测试项目及资源根', projects.code === 0 && projects.json?.projects?.length === 1 && projects.json.projects[0].id === PROJECT_ID && projects.json.projects[0].resourceDir === RESOURCES && projects.json.projects[0].running === false, { code: projects.code, json: projects.json, stderr: projects.stderr });
+
+    const started = await runCli(['start', PROJECT_ID, '--json']);
+    record('CLI start 真实启动测试项目并探测到运行中', started.code === 0 && started.json?.ok === true && started.json?.running === true, { code: started.code, result: started.json, stderr: started.stderr });
+    const stateFile = path.join(USER_DATA, 'supervisor-state.json');
+    let recordedPid = 0;
+    try { recordedPid = JSON.parse(fs.readFileSync(stateFile, 'utf8'))[PROJECT_ID]?.pid || 0; } catch { /* ignore */ }
+    const statusRunning = await runCli(['status', PROJECT_ID, '--json']);
+    record('CLI status 读到运行中', statusRunning.code === 0 && statusRunning.json?.running === true, { code: statusRunning.code, result: statusRunning.json });
+    const stopped = await runCli(['stop', PROJECT_ID, '--json']);
+    record('CLI stop 停止测试项目并清理其 PID', stopped.code === 0 && stopped.json?.ok === true && stopped.json?.running === false && recordedPid > 0, { code: stopped.code, result: stopped.json, recordedPid });
+    await sleep(500);
+    const statusStopped = await runCli(['status', PROJECT_ID, '--json']);
+    record('停止后 status=false 且原进程已退出', statusStopped.json?.running === false && !isAlive(recordedPid), { status: statusStopped.json, recordedPidAlive: isAlive(recordedPid) });
+
+    const tags = await runCli(['tags', '风景', '--json']);
+    record('CLI tags 聚合标签与资源数', tags.code === 0 && tags.json?.totalTags === 6 && tags.json?.totalResources === 5 && tags.json?.tags?.[0]?.label === '#风景' && tags.json?.tags?.[0]?.count === 4, { code: tags.code, result: tags.json, stderr: tags.stderr });
+    const search = await runCli(['search', '--tag', '风景', '--project', 'Agent 测试项目', '--limit', '2', '--json']);
+    record('CLI search 按标签分页并只返回真实存在的文件', search.code === 0 && search.json?.total === 3 && search.json?.returned === 2 && search.json?.hasMore === true && search.json.results.every((r) => fs.existsSync(r.path) && r.projectId === PROJECT_ID && r.tags.includes('#风景') && !r.name.includes('不存在')), { code: search.code, total: search.json?.total, returned: search.json?.returned, names: search.json?.results?.map((r) => r.name), stderr: search.stderr });
+    const searchAll = await runCli(['search', '--tag', '风景', '--tag', '国风', '--kind', 'image', '--json']);
+    record('CLI search 支持多标签 AND 与类型筛选', searchAll.code === 0 && searchAll.json?.total === 1 && searchAll.json?.results?.[0]?.name === '国风建筑.png', { code: searchAll.code, total: searchAll.json?.total, names: searchAll.json?.results?.map((r) => r.name) });
+
+    mcp = new McpClient();
+    const init = await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'lrc-e2e', version: '1' } });
+    mcp.notify('notifications/initialized', {});
+    const listed = await mcp.request('tools/list', {});
+    record('MCP initialize + tools/list 声明 4 个工具', init?.protocolVersion === '2025-06-18' && init?.serverInfo?.name === 'local-resource-console' && listed?.tools?.map((t) => t.name).join(',') === 'list_projects,project_control,search_tags,find_resources', { server: init?.serverInfo, tools: listed?.tools?.map((t) => t.name) });
+    const mcpProjects = await mcp.callTool('list_projects', { include_hidden: false });
+    record('MCP list_projects 返回测试项目', !mcpProjects.isError && mcpProjects.payload?.projects?.length === 1 && mcpProjects.payload.projects[0].id === PROJECT_ID, { isError: mcpProjects.isError, payload: mcpProjects.payload });
+    const mcpTags = await mcp.callTool('search_tags', { query: '风景', limit: 5 });
+    record('MCP search_tags 可按关键词搜标签', !mcpTags.isError && mcpTags.payload?.tags?.some((t) => t.label === '#风景' && t.count === 4), { isError: mcpTags.isError, tags: mcpTags.payload?.tags });
+    const mcpFind = await mcp.callTool('find_resources', { project: PROJECT_ID, tags: ['风景'], kind: 'image', limit: 10 });
+    record('MCP find_resources 返回带标签与绝对路径的资源', !mcpFind.isError && mcpFind.payload?.total === 2 && mcpFind.payload.results.every((r) => r.kind === 'image' && r.tags.includes('#风景') && fs.existsSync(r.path) && String(r.fileUrl).startsWith('file://')), { isError: mcpFind.isError, total: mcpFind.payload?.total, results: mcpFind.payload?.results });
+    const mcpStart = await mcp.callTool('project_control', { project: 'Agent 测试项目', action: 'start' });
+    const mcpStatus = await mcp.callTool('project_control', { project: PROJECT_ID, action: 'status' });
+    const mcpStop = await mcp.callTool('project_control', { project: PROJECT_ID, action: 'stop' });
+    record('MCP project_control 可启动/查看/停止项目', !mcpStart.isError && mcpStart.payload?.ok === true && mcpStart.payload?.running === true && mcpStatus.payload?.running === true && mcpStop.payload?.ok === true && mcpStop.payload?.running === false, { start: mcpStart.payload, status: mcpStatus.payload, stop: mcpStop.payload });
+
+    writeAgentConfig({ mcpEnabled: false });
+    const mcpBlocked = await mcp.callTool('list_projects', { include_hidden: false });
+    const cliStillOn = await runCli(['projects', '--visible', '--json']);
+    record('关闭 MCP 开关只拒绝 MCP，CLI 仍可用', mcpBlocked.isError && /MCP 接入已在应用中关闭|MCP 接入.*关闭/.test(String(mcpBlocked.payload)) && cliStillOn.code === 0, { mcp: mcpBlocked.payload, cliCode: cliStillOn.code });
+    writeAgentConfig({ mcpEnabled: true, cliEnabled: false });
+    const cliBlocked = await runCli(['projects', '--visible', '--json']);
+    const mcpStillOn = await mcp.callTool('search_tags', { query: '国风', limit: 3 });
+    record('关闭 CLI 开关只拒绝 CLI，MCP 仍可用', cliBlocked.code !== 0 && /CLI 接入已在应用中关闭/.test(cliBlocked.stderr) && !mcpStillOn.isError, { cliCode: cliBlocked.code, cliErr: cliBlocked.stderr, mcpError: mcpStillOn.isError });
+    writeAgentConfig({ cliEnabled: true, tagSearchEnabled: false });
+    const cliSearchBlocked = await runCli(['search', '--tag', '风景', '--json']);
+    const mcpSearchBlocked = await mcp.callTool('find_resources', { tags: ['风景'], limit: 3 });
+    const cliProjectsOk = await runCli(['projects', '--visible', '--json']);
+    record('关闭标签检索后 search_tags/find_resources 拒绝，项目工具不受影响', cliSearchBlocked.code !== 0 && /标签资源搜索已在应用中关闭/.test(cliSearchBlocked.stderr) && mcpSearchBlocked.isError && /标签资源搜索已在应用中关闭/.test(String(mcpSearchBlocked.payload)) && cliProjectsOk.code === 0, { cliCode: cliSearchBlocked.code, cliErr: cliSearchBlocked.stderr, mcp: mcpSearchBlocked.payload, projectCode: cliProjectsOk.code });
+    writeAgentConfig({ mcpEnabled: true, cliEnabled: true, tagSearchEnabled: true, name: '恢复名称' });
+    mcp.close(); mcp = null;
+
+    killTree(manual.pid);
+    cleanupPids.delete(manual.pid);
+    await sleep(600);
+    const deadHealth = await bridgeHealth();
+    record('手动结束后应用旧桥不可再访问', deadHealth === null, { deadHealth });
+
+    // 真正走“未启动 → CLI 自动拉起后台服务”的路径。
+    const autoStart = await runCli(['projects', '--visible', '--json'], {
+      LRC_APP_EXE: ELECTRON,
+      LRC_APP_ARGS: JSON.stringify([ROOT]),
+      LRC_APP_CWD: ROOT,
+      LRC_NO_AUTOSTART: undefined,
+    }, 50000);
+    const autoInfo = await bridgeHealth();
+    if (autoInfo) cleanupPids.add(autoInfo.pid);
+    record('应用未启动时 CLI 自动拉起 --agent-service 后完成调用', autoStart.code === 0 && autoStart.json?.projects?.length === 1 && autoStart.json?.projects?.[0]?.id === PROJECT_ID && !!autoInfo, { code: autoStart.code, stderr: autoStart.stderr, stdout: autoStart.stdout.slice(0, 600), autoInfo });
+
+    const failed = checks.filter((c) => !c.ok);
+    console.log(JSON.stringify({ ok: failed.length === 0, total: checks.length, failed: failed.map((c) => c.name) }, null, 2));
+    if (failed.length > 0) process.exitCode = 1;
+  } catch (err) {
+    console.error('VERIFY_AGENT_CRASH', err?.stack || err);
+    if (manualLogs) console.error('ELECTRON_LOGS_TAIL', manualLogs.slice(-3000));
+    if (mcp?.stderr) console.error('MCP_STDERR', mcp.stderr.slice(-2000));
+    process.exitCode = 1;
+  } finally {
+    try { mcp?.close(); } catch { /* ignore */ }
+    for (const pid of cleanupPids) killTree(pid);
+    // 清理本轮启动的测试后台服务（如果自动拉起后拿到 bridge 文件）。
+    try {
+      const info = JSON.parse(fs.readFileSync(path.join(USER_DATA, 'agent-bridge.json'), 'utf8'));
+      if (isAlive(info.pid)) killTree(info.pid);
+    } catch { /* ignore */ }
+    await sleep(250);
+    try { fs.rmSync(TEMP, { recursive: true, force: true }); } catch { /* ignore */ }
+    process.env.PATH = originalPath;
+  }
+}
+
+main();
