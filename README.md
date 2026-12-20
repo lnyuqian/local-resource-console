@@ -41,7 +41,7 @@ npm install
 npm run dev
 ```
 
-`npm run dev` 会启动 Vite 开发服务器（端口 5180）与 Electron。生产构建、冒烟测试与安装包命令见下方[可用脚本](#可用脚本)。
+`npm run dev` 会启动 Vite 开发服务器（`127.0.0.1:4180`）与 Electron。生产构建、冒烟测试与安装包命令见下方[可用脚本](#可用脚本)。
 
 ## 首次配置
 
@@ -72,6 +72,7 @@ npm run dev
 | 变量 | 作用 | 说明 |
 | --- | --- | --- |
 | `LRC_USER_DATA` | 覆盖 Electron `userData` 目录 | 应用与 `lrc-agent.mjs` 都读取；用于隔离配置、日志、索引与桥信息。开发模式与 `lrc-agent.mjs` 的默认目录名不同，两端应显式使用同一值。 |
+| `LRC_DEV_URL` | 开发模式下 Electron 加载的页面地址 | 默认 `http://127.0.0.1:4180`，与 Vite 开发服务器一致。 |
 | `LRC_PYTHON` | 指定 Python 解释器路径 | `.py` 启动脚本与嵌入索引使用；未设置时使用 PATH 中的 `python`。 |
 | `LRC_EMBED_MODEL` | 本地嵌入模型目录 | 未设置时嵌入索引功能提示未配置；仓库不附带模型。 |
 | `LRC_NODE_EXECUTABLE` | 生成 MCP/CLI 片段时使用的 Node 可执行文件 | 未设置或路径无效时回退使用应用可执行文件的兼容调用；只影响面板复制的命令。 |
@@ -99,7 +100,7 @@ npm run dev
 | 命令 | 作用 |
 | --- | --- |
 | `npm install` | 安装开发与构建依赖。 |
-| `npm run dev` | 并行启动 Vite（5180）、Electron 编译监听与 Electron 窗口。 |
+| `npm run dev` | 并行启动 Vite（`127.0.0.1:4180`）、Electron 编译监听与 Electron 窗口。 |
 | `npm run build` | TypeScript 类型检查、构建渲染进程到 `dist/`，并编译 Electron 主进程/preload 到 `dist-electron/`。 |
 | `npm run smoke` | 对已有构建启动 Electron 冒烟测试并输出 PASS/FAIL；请先执行 `npm run build`。 |
 | `npm run verify` | 依次执行 `npm run build`、`npm run smoke` 与 `node scripts/verify-agent-e2e.cjs`；仅在 Windows + Electron 环境使用。 |

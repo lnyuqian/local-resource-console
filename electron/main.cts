@@ -135,7 +135,7 @@ function createWindow(): BrowserWindow {
   });
 
   if (isDev) {
-    void win.loadURL('http://127.0.0.1:5180');
+    void win.loadURL(process.env.LRC_DEV_URL || 'http://127.0.0.1:4180');
   } else {
     void win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }

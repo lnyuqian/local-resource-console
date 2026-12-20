@@ -16,7 +16,7 @@ if not exist node_modules (
     )
 )
 
-echo [本机资源管理器] Starting dev mode (Vite 5180 + Electron)...
+echo [本机资源管理器] Starting dev mode (Vite 4180 + Electron)...
 call npm run dev
 
 echo.

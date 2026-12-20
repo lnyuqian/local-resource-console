@@ -20,7 +20,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "dev": "concurrently \"vite --port 5180 --strictPort\" \"tsc -w -p electron/tsconfig.json\" \"wait-on tcp:5180 && wait-on dist-electron/main.cjs && wait-on dist-electron/preload.cjs && node scripts/dev-electron.cjs\"",
+    "dev": "concurrently \"vite --host 127.0.0.1 --port 4180 --strictPort\" \"tsc -w -p electron/tsconfig.json\" \"wait-on tcp:127.0.0.1:4180 && wait-on dist-electron/main.cjs && wait-on dist-electron/preload.cjs && node scripts/dev-electron.cjs\"",
     "build": "tsc --noEmit -p tsconfig.json && vite build && tsc -p electron/tsconfig.json",
     "dist": "npm run build && electron-builder --win --x64",
     "smoke": "node scripts/smoke.cjs",
