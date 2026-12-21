@@ -26,7 +26,16 @@ project-path-overrides.json
 agent-config.json
 agent-bridge.json
 supervisor-state.json
+embedded-projects-overrides.json
+embed-settings.json
+collections.json
+relay-tools.json
 embed/
 
 # 工具生成的标签结果
 data/workflow-tags*.json
+
+# 本地工作区规则与仅本机使用的可插拔项目模块（README 是通用格式说明，保留在仓库）
+/AGENTS.md
+/local-projects/*
+!/local-projects/README.md

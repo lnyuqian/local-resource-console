@@ -65,8 +65,10 @@ import argparse
 import gc
 import hashlib
 import json
+import math
 import os
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -80,6 +82,7 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv", ".avi"}
 AUDIO_EXTS = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus"}
 AUDIO_EMBED_MAX_SECONDS = 30  # 各设备共用的音频时长上限，避免单文件耗时过长
+MTIME_TOLERANCE_SECONDS = 1e-4  # 与 electron/index-watch.cts 的 mtime 容差保持一致
 
 # ===== 真实媒体标签（EmbeddingGemma 2 文本原型 + 向量余弦相似度，按维度每维取 top1） =====
 # 默认分类体系来自 data/media-taxonomy.json（多维度：图片/视频 visual 7 维，音频 audio 5 维）；
@@ -400,8 +403,40 @@ def kind_of(ext: str) -> str | None:
     return None
 
 
+def mtime_close(previous: Any, current: Any, tolerance: float = MTIME_TOLERANCE_SECONDS) -> bool:
+    """按与 watcher 一致的浮点容差比较 mtime（秒）；非数字/非有限值一律视为不相等。"""
+    if isinstance(previous, bool) or isinstance(current, bool):
+        return False
+    if not isinstance(previous, (int, float)) or not isinstance(current, (int, float)):
+        return False
+    prev = float(previous)
+    now = float(current)
+    if not (math.isfinite(prev) and math.isfinite(now)):
+        return False
+    return abs(prev - now) <= tolerance
+
+
+def _norm_root_for_compare(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    try:
+        return os.path.normcase(os.path.abspath(value.strip()))
+    except (OSError, ValueError):
+        return ""
+
+
+def meta_root_matches(meta: Any, root: str) -> bool:
+    """meta.root 为空保持旧行为（视为匹配）；非空时按 abspath + normcase 比较。"""
+    meta_root = meta.get("root") if isinstance(meta, dict) else None
+    if not isinstance(meta_root, str) or not meta_root.strip():
+        return True
+    previous = _norm_root_for_compare(meta_root)
+    current = _norm_root_for_compare(root)
+    return bool(previous) and bool(current) and previous == current
+
+
 def scan_root(root: str) -> list[dict[str, Any]]:
-    """递归扫描一个根目录，返回媒体文件列表（跳过隐藏目录/隐藏文件/.index.json）。"""
+    """递归扫描一个根目录，返回媒体文件列表（跳过隐藏目录/隐藏文件/.index.json/符号链接文件）。"""
     items: list[dict[str, Any]] = []
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
@@ -413,8 +448,11 @@ def scan_root(root: str) -> list[dict[str, Any]]:
                 continue
             full = os.path.join(dirpath, fn)
             try:
-                st = os.stat(full)
+                st = os.lstat(full)
             except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                # 不跟随符号链接/ junction，避免索引根目录外的目标。
                 continue
             rel = os.path.relpath(full, root).replace("\\", "/")
             items.append({
@@ -756,6 +794,19 @@ def load_project_index(index_dir: str, project: str) -> tuple[dict[str, Any], di
     return meta, vectors
 
 
+def load_project_index_for_root(
+    index_dir: str,
+    project: str,
+    root: str,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, dict[str, Any]]]:
+    """按当前 root 载入增量基线；meta.root 非空且不匹配时丢弃旧文件记录与旧向量。"""
+    meta, vectors = load_project_index(index_dir, project)
+    if meta_root_matches(meta, root):
+        old_files: dict[str, Any] = meta.get("files") if isinstance(meta.get("files"), dict) else {}
+        return meta, old_files, vectors
+    return meta, {}, {}
+
+
 def project_index_is_current(
     index_dir: str,
     project: str,
@@ -768,6 +819,8 @@ def project_index_is_current(
 ) -> bool:
     """判断某项目是否已完整编码且标签可全部复用；用于无变化时零模型加载快速收尾。"""
     meta, vectors = load_project_index(index_dir, project)
+    if not meta_root_matches(meta, root):
+        return False
     old_files = meta.get("files") if isinstance(meta.get("files"), dict) else {}
     existing_rels = {it["relPath"] for it in items}
     if set(vectors.keys()) != existing_rels:
@@ -779,10 +832,11 @@ def project_index_is_current(
         if not (
             isinstance(prev, dict)
             and prev.get("size") == it["size"]
-            and prev.get("mtime") == it["mtime"]
+            and prev.get("kind") == it["kind"]
+            and mtime_close(prev.get("mtime"), it["mtime"])
             and isinstance(rec, dict)
             and rec.get("size") == it["size"]
-            and rec.get("mtime") == it["mtime"]
+            and mtime_close(rec.get("mtime"), it["mtime"])
             and rec.get("kind") == it["kind"]
             and len(rec.get("vector") or []) == DIM
         ):
@@ -802,7 +856,7 @@ def project_index_is_current(
         and existing.get("threshold") == threshold
         and existing.get("configHash") == config_hash
         and existing.get("labels") == labels
-        and existing.get("root") == root
+        and meta_root_matches(existing, root)
     ):
         return False
     by_path = existing.get("byPath")
@@ -969,6 +1023,7 @@ def update_project_tags(
         and existing.get("threshold") == threshold
         and existing.get("configHash") == config_hash
         and existing.get("labels") == labels
+        and meta_root_matches(existing, root)
     )
     if existing and config_same:
         if isinstance(existing.get("byPath"), dict):
@@ -1020,7 +1075,7 @@ def update_project_tags(
         or existing.get("threshold") != threshold
         or existing.get("labels") != labels
         or existing.get("configHash") != config_hash
-        or existing.get("root") != root
+        or not meta_root_matches(existing, root)
         or old_rels != new_rels
     )
     if changed:
@@ -1173,8 +1228,7 @@ def main() -> int:
     tag_cache: dict[str, Any] = {"matrices": None}
 
     for project, root, items in scanned:
-        meta, vectors = load_project_index(args.index_dir, project)
-        old_files: dict[str, Any] = meta.get("files") if isinstance(meta.get("files"), dict) else {}
+        _meta, old_files, vectors = load_project_index_for_root(args.index_dir, project, root)
         new_files: dict[str, Any] = {}
         # 只保留仍存在的文件（被删除的文件从向量库剔除）
         existing_rels = {it["relPath"] for it in items}
@@ -1295,8 +1349,10 @@ def main() -> int:
             unchanged = (
                 isinstance(prev, dict)
                 and prev.get("size") == item["size"]
-                and prev.get("mtime") == item["mtime"]
+                and prev.get("kind") == item["kind"]
+                and mtime_close(prev.get("mtime"), item["mtime"])
                 and rel in vectors
+                and vectors[rel].get("kind") == item["kind"]
                 and len(vectors[rel].get("vector") or []) == DIM
             )
             if unchanged:

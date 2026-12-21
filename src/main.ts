@@ -148,6 +148,10 @@ interface ProjectConfigEntry {
   script: string;
   resourceDir: string;
   hidden: boolean;
+  /** 内嵌项目来自本地可插拔模块；旧版后端/旧测试缺省按 custom 处理 */
+  source?: 'custom' | 'embedded';
+  moduleId?: string;
+  moduleName?: string;
 }
 
 interface ProjectConfigView {
@@ -335,8 +339,10 @@ interface RendererApi {
   embedStart(): Promise<{ ok: boolean; message?: string }>;
   embedPause(): Promise<{ ok: boolean; message?: string }>;
   embedTags?(projectId: string): Promise<EmbedTagsResult>;
-  getEmbedSettings?(): Promise<{ ok: boolean; settings?: { modelPath: string } }>;
-  saveEmbedSettings?(patch: { modelPath?: string }): Promise<{ ok: boolean; message?: string; settings?: { modelPath: string } }>;
+  getEmbedSettings?(): Promise<EmbedSettingsResult>;
+  saveEmbedSettings?(patch: { modelPath?: string; autoIndexEnabled?: boolean }): Promise<EmbedSettingsResult>;
+  embedWatchStatus?(): Promise<IndexWatchState>;
+  embedHealthCheck?(): Promise<EmbedHealthResult>;
   tagDefs?(): Promise<TagDefs>;
   tagSaveDef?(tag: TagDef, threshold?: number): Promise<TagDefSaveResult>;
   tagDeleteDef?(label: string): Promise<TagDefSaveResult>;
@@ -421,6 +427,14 @@ const state = {
   embedState: 'idle' as EmbedStatus['state'],
   embedIndexed: 0,
   embedTotal: 0,
+  embedWatch: null as IndexWatchState | null,
+  embedWatchBusy: false,
+  embedWatchError: '',
+  embedAutoSaving: false,
+  embedHealth: null as EmbedHealthResult | null,
+  embedHealthLoading: false,
+  embedHealthError: '',
+  embedHealthSeq: 0,
   tagDefs: null as TagDefs | null,
   tagDefsLoaded: false,
   tagEditLabel: null as string | null,
@@ -556,6 +570,14 @@ function appTemplate(): string {
               <div class="ai-sub" id="embedSub">768 维 · 图像/音频编码器待接入</div>
               <div class="ai-bar"><i id="embedBar" style="width:0%"></i></div>
               <div class="ai-foot"><span id="embedCount">已索引 0 / 0</span><span class="embed-actions"><button class="link" id="embedRetagBtn" type="button" hidden disabled>重新打标</button><button class="link" id="embedStartBtn" type="button">启动索引</button><button class="link" id="embedPauseBtn" type="button">暂停索引</button></span></div>
+              <div class="embed-watch" id="embedWatch">
+                <div class="embed-watch-top">
+                  <span class="embed-watch-state" id="embedPending" role="status" aria-live="polite">检查索引变化…</span>
+                  <button class="embed-watch-update" id="embedUpdateBtn" type="button" hidden disabled>立即更新</button>
+                </div>
+                <button class="embed-auto-toggle" id="embedAutoBtn" type="button" role="switch" aria-checked="false" hidden disabled title="空闲时自动更新索引"><span class="embed-auto-label">空闲自动更新：关</span><span class="embed-auto-track" aria-hidden="true"><i></i></span></button>
+                <div class="embed-watch-msg" id="embedWatchMsg" hidden></div>
+              </div>
             </div>
           </div>
         </div>
@@ -656,6 +678,15 @@ function appTemplate(): string {
       <div class="modal-actions"><button class="btn compact" id="collectionCancelBtn" type="button">取消</button><button class="btn compact primary" id="collectionSaveBtn" type="button">保存</button></div>
     </div>
   </div>
+
+  <div class="modal-backdrop" id="embedHealthModal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="embedHealthTitle">
+      <div class="modal-head"><b id="embedHealthTitle">首次使用向导 · 环境体检</b><button class="icon-btn" id="embedHealthClose" type="button" aria-label="关闭">${ICON_CLOSE}</button></div>
+      <div class="health-summary is-loading" id="embedHealthSummary" role="status" aria-live="polite">正在检查模型、Python 依赖与资源目录…</div>
+      <div class="health-list" id="embedHealthList" role="list" aria-label="体检项目"></div>
+      <div class="modal-actions"><button class="btn compact" id="embedHealthRerun" type="button">重新体检</button><button class="btn compact primary" id="embedHealthDone" type="button">关闭</button></div>
+    </div>
+  </div>
   `;
 }
 
@@ -719,7 +750,7 @@ function applyProjectConfig(view: ProjectConfigView, rerender = true): void {
   const prevAsset = state.project;
   const custom = (Array.isArray(view?.custom) ? view.custom : [])
     .filter((c) => c && typeof c.id === 'string' && typeof c.shortName === 'string' && typeof c.name === 'string' && c.shortName.trim() && c.name.trim())
-    .map((c) => ({
+    .map((c): ProjectConfigEntry => ({
       id: c.id,
       shortName: c.shortName.trim(),
       name: c.name.trim(),
@@ -727,6 +758,9 @@ function applyProjectConfig(view: ProjectConfigView, rerender = true): void {
       script: typeof c.script === 'string' ? c.script : '',
       resourceDir: typeof c.resourceDir === 'string' ? c.resourceDir.trim() : '',
       hidden: c.hidden === true,
+      source: c.source === 'embedded' ? 'embedded' : 'custom',
+      ...(typeof c.moduleId === 'string' ? { moduleId: c.moduleId } : {}),
+      ...(typeof c.moduleName === 'string' ? { moduleName: c.moduleName } : {}),
     }));
   state.projectConfig = { custom };
   for (const e of custom) {
@@ -1494,6 +1528,7 @@ function renderEmbedSettingsHtml(): string {
       <label class="ps-label"><span>模型目录</span><input class="field ps-input" id="embedModelPath" data-embed-field="modelPath" value="${esc(state.embedModelPath)}" placeholder="模型文件夹路径，如 C:/embeddinggemma-2" autocomplete="off" spellcheck="false"></label>
       <div class="ps-hint">EmbeddingGemma 2 本地模型文件夹；留空时回退环境变量 LRC_EMBED_MODEL。</div>
       <button class="btn compact primary" type="button" data-action="embed-settings-save">保存模型路径</button>
+      <button class="btn compact embed-health-entry" id="embedHealthBtn" type="button" aria-haspopup="dialog" title="检查模型目录、Python 依赖与资源目录是否就绪">首次使用向导 · 环境体检</button>
     </div>`;
 }
 
@@ -1521,12 +1556,15 @@ function renderRelaySettingsHtml(): string {
 
 function renderProjectSettingsHtml(): string {
   const entries = state.projectConfig.custom;
-  const rows = entries.map((e) => `
-    <div class="ps-row${e.hidden ? ' is-hidden' : ''}" data-project-id="${esc(e.id)}">
+  const rows = entries.map((e) => {
+    const embedded = e.source === 'embedded';
+    return `
+    <div class="ps-row${e.hidden ? ' is-hidden' : ''}" data-project-id="${esc(e.id)}" data-project-source="${embedded ? 'embedded' : 'custom'}">
       <div class="ps-row-head">
-        <b>${esc(e.shortName)}<span class="ps-head-name"> · ${esc(e.name)}</span></b>
-        <button class="ps-mini${e.hidden ? ' off' : ''}" type="button" data-action="project-toggle-hidden" data-id="${esc(e.id)}" title="${e.hidden ? '点击显示' : '点击隐藏'}">${e.hidden ? '隐藏中' : '显示中'}</button>
-        <button class="ps-mini danger" type="button" data-action="project-delete" data-id="${esc(e.id)}" title="删除项目">删除</button>
+        <b title="${esc(e.shortName)} · ${esc(e.name)}">${esc(e.shortName)}<span class="ps-head-name"> · ${esc(e.name)}</span></b>
+        ${embedded ? '<span class="ps-source-tag" title="由本地可插拔项目模块加载">内嵌</span>' : ''}
+        <button class="ps-visibility${e.hidden ? '' : ' on'}" type="button" role="switch" aria-checked="${e.hidden ? 'false' : 'true'}" aria-label="${e.hidden ? '显示' : '隐藏'}项目：${esc(e.shortName)} · ${esc(e.name)}" data-action="project-toggle-hidden" data-id="${esc(e.id)}" title="${e.hidden ? '已隐藏，点击显示' : '显示中，点击隐藏'}"><span class="ps-visibility-label">${e.hidden ? '隐藏' : '显示'}</span><span class="ps-switch" aria-hidden="true"><i></i></span></button>
+        ${embedded ? '' : `<button class="ps-mini danger" type="button" data-action="project-delete" data-id="${esc(e.id)}" title="删除项目">删除</button>`}
       </div>
       <label class="ps-label"><span>简称</span><input class="field ps-input" data-ps-field="shortName" value="${esc(e.shortName)}" placeholder="左栏上方大字，如 音效" autocomplete="off" spellcheck="false"></label>
       <label class="ps-label"><span>项目名</span><input class="field ps-input" data-ps-field="name" value="${esc(e.name)}" placeholder="左栏下方小字，如 SFX" autocomplete="off" spellcheck="false"></label>
@@ -1534,7 +1572,8 @@ function renderProjectSettingsHtml(): string {
       <label class="ps-label"><span>启动脚本</span><input class="field ps-input" data-ps-field="script" value="${esc(e.script)}" placeholder=".bat / .ps1 / .exe / .py" autocomplete="off" spellcheck="false"></label>
       <label class="ps-label"><span>资源目录</span><input class="field ps-input" data-ps-field="resourceDir" value="${esc(e.resourceDir)}" placeholder="可选；填写后顶部项目栏出现" autocomplete="off" spellcheck="false"></label>
       <div class="ps-row-actions"><button class="btn compact primary" type="button" data-action="project-save" data-id="${esc(e.id)}">保存</button></div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
   const addForm = state.projectAddOpen ? `
       <div class="ps-add" id="psAddForm">
         <label class="ps-label"><span>简称</span><input class="field ps-input" data-add-field="shortName" placeholder="左栏上方大字，如 音效" autocomplete="off" spellcheck="false"></label>
@@ -1573,6 +1612,7 @@ async function loadEmbedSettings(): Promise<void> {
       const input = document.getElementById('embedModelPath') as HTMLInputElement | null;
       if (input && document.activeElement !== input) input.value = state.embedModelPath;
     }
+    void refreshEmbedWatchStatus();
   } catch {
     /* 保留当前已显示的值 */
   }
@@ -1597,6 +1637,7 @@ async function saveEmbedSettingsFromForm(): Promise<void> {
     if (input) input.value = state.embedModelPath;
     toast(res.message || '已保存嵌入模型路径');
     void refreshEmbedStatus();
+    void refreshEmbedWatchStatus();
   } catch {
     toast('保存嵌入模型路径失败');
   }
@@ -1717,6 +1758,10 @@ async function toggleProjectHiddenAction(id: string): Promise<void> {
 async function deleteProjectAction(id: string): Promise<void> {
   const cfg = getProjectConfigEntry(id);
   if (!cfg) return;
+  if (cfg.source === 'embedded') {
+    toast('内嵌项目由本地模块提供，不能在这里删除；可关闭显示开关');
+    return;
+  }
   const api = getApi();
   if (!api || typeof api.deleteProject !== 'function') {
     toast('未连接主进程，无法删除项目');
@@ -2837,6 +2882,7 @@ async function maybeRetagAfterDefChange(savedToast: string, idleToast: string): 
       toast('重新打标失败');
     }
     await refreshEmbedStatus();
+    void refreshEmbedWatchStatus();
   } else {
     toast(idleToast);
   }
@@ -2914,6 +2960,7 @@ async function retagCurrentProject(): Promise<void> {
     const res = await api.embedRetag(pid);
     toast(res.message || (res.ok ? '已开始重新打标' : '重新打标失败'));
     await refreshEmbedStatus();
+    void refreshEmbedWatchStatus();
   } catch {
     toast('重新打标失败');
   }
@@ -4085,20 +4132,36 @@ async function openUiAction(): Promise<void> {
  * Embedding 索引状态
  * ============================================================ */
 
-function setEmbedView(kind: EmbedStatus['state'], indexed: number, total: number, message?: string): void {
+let embedPillBase: { text: string; cls: string } = { text: '空闲', cls: 'off' };
+
+/** 索引处于 idle/done 但磁盘已有变化时把状态 pill 标成「待更新」；其余情况还原为基础状态。 */
+function applyEmbedWatchPill(): void {
   const pill = document.getElementById('embedPill');
-  if (pill) {
-    const map: Record<EmbedStatus['state'], [string, string]> = {
-      idle: ['空闲', 'off'],
-      running: ['索引中', 'run'],
-      paused: ['已暂停', 'warn'],
-      done: ['索引完成', 'run'],
-      error: ['异常', 'warn'],
-    };
-    const [text, cls] = map[kind] ?? ['空闲', 'off'];
-    pill.textContent = text;
-    pill.className = `pill ${cls}`;
+  if (!pill) return;
+  const w = state.embedWatch;
+  const pending = w && w.ok !== false ? Math.max(0, Number(w.pending) || 0) : 0;
+  const busy = !!w && (w.workerState === 'running' || w.workerState === 'paused');
+  const stale = pending > 0 && !busy && (state.embedState === 'idle' || state.embedState === 'done');
+  if (stale) {
+    pill.textContent = '待更新';
+    pill.className = 'pill warn';
+    return;
   }
+  pill.textContent = embedPillBase.text;
+  pill.className = `pill ${embedPillBase.cls}`;
+}
+
+function setEmbedView(kind: EmbedStatus['state'], indexed: number, total: number, message?: string): void {
+  const map: Record<EmbedStatus['state'], [string, string]> = {
+    idle: ['空闲', 'off'],
+    running: ['索引中', 'run'],
+    paused: ['已暂停', 'warn'],
+    done: ['索引完成', 'run'],
+    error: ['异常', 'warn'],
+  };
+  const [text, cls] = map[kind] ?? ['空闲', 'off'];
+  embedPillBase = { text, cls };
+  applyEmbedWatchPill();
   const bar = document.getElementById('embedBar');
   if (bar) {
     const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((indexed / total) * 100))) : 0;
@@ -4113,8 +4176,8 @@ function setEmbedView(kind: EmbedStatus['state'], indexed: number, total: number
 async function refreshEmbedStatus(): Promise<void> {
   const api = getApi();
   if (!api || typeof api.embedStatus !== 'function') {
-    const pill = document.getElementById('embedPill');
-    if (pill) { pill.textContent = '未连接主进程'; pill.className = 'pill off'; }
+    embedPillBase = { text: '未连接主进程', cls: 'off' };
+    applyEmbedWatchPill();
     const sub = document.getElementById('embedSub');
     if (sub) sub.textContent = '未连接主进程';
     const count = document.getElementById('embedCount');
@@ -4189,6 +4252,7 @@ async function embedControl(kind: 'start' | 'pause'): Promise<void> {
     toast(res.message || (res.ok ? (kind === 'start' ? '已开始索引' : '已暂停索引') : '操作失败'));
     if (res.ok) embedPollUntil = kind === 'start' ? Date.now() + 30000 : 0;
     await refreshEmbedStatus();
+    if (res.ok) void refreshEmbedWatchStatus();
   } catch {
     toast('索引操作失败');
   }
@@ -4196,15 +4260,386 @@ async function embedControl(kind: 'start' | 'pause'): Promise<void> {
 
 function startEmbedPolling(): void {
   void refreshEmbedStatus();
+  void refreshEmbedWatchStatus();
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       void refreshEmbedStatus();
+      void refreshEmbedWatchStatus();
       scheduleRunningPoll();
     } else {
       stopEmbedPolling();
+      stopEmbedWatchPolling();
       stopRunningPoll();
     }
   });
+}
+
+/* ============================================================
+ * 增量索引监测（独立轻量轮询，不干扰索引进度的自适应轮询）
+ * ============================================================ */
+
+const EMBED_WATCH_POLL_MS = 3000;
+let embedWatchTimer: number | undefined;
+let embedWatchInFlight = false;
+let embedWatchUnsupported = false;
+let embedStatusFromWatchBusy = false;
+
+function embedWatchBusyWorker(w: IndexWatchState): boolean {
+  return w.workerState === 'running' || w.workerState === 'paused';
+}
+
+/** 由 IndexWatchState 生成一行摘要：扫描中 / 待更新 N 项 / 索引已是最新 / 未配置资源目录。 */
+function embedWatchSummary(w: IndexWatchState): string {
+  const pending = Math.max(0, Number(w.pending) || 0);
+  const added = Math.max(0, Number(w.added) || 0);
+  const modified = Math.max(0, Number(w.modified) || 0);
+  const removed = Math.max(0, Number(w.removed) || 0);
+  const roots = Number(w.roots) || 0;
+  if (w.scanning) return pending > 0 ? `扫描中… · 待更新 ${pending} 项` : '扫描中…';
+  if (w.workerState === 'running') return pending > 0 ? `正在更新索引… 剩余 ${pending} 项` : '正在更新索引…';
+  if (w.workerState === 'paused') return pending > 0 ? `已暂停 · 待更新 ${pending} 项` : '索引已暂停';
+  if (roots <= 0 && pending <= 0) return '未配置资源目录';
+  if (pending > 0) {
+    const parts: string[] = [];
+    if (added > 0) parts.push(`+${added}`);
+    if (modified > 0) parts.push(`~${modified}`);
+    if (removed > 0) parts.push(`-${removed}`);
+    return `待更新 ${pending} 项${parts.length ? ` · ${parts.join(' ')}` : ''}`;
+  }
+  if (w.workerState === 'error') return '索引异常';
+  return '索引已是最新';
+}
+
+/** 把 state.embedWatch / 保存中标志同步到第三栏 Embedding 卡片里的监测控件。 */
+function renderEmbedWatch(): void {
+  const pendingEl = document.getElementById('embedPending');
+  const updateBtn = document.getElementById('embedUpdateBtn') as HTMLButtonElement | null;
+  const autoBtn = document.getElementById('embedAutoBtn') as HTMLButtonElement | null;
+  const msgEl = document.getElementById('embedWatchMsg');
+  if (!pendingEl && !updateBtn && !autoBtn && !msgEl) return;
+  const api = getApi();
+  const hasApi = !!api && typeof api.embedWatchStatus === 'function';
+  const w = state.embedWatch;
+  const usable = hasApi && !!w && w.ok !== false;
+  const pending = usable && w ? Math.max(0, Number(w.pending) || 0) : 0;
+  const busy = usable && w ? embedWatchBusyWorker(w) : false;
+
+  if (pendingEl) {
+    if (!hasApi) pendingEl.textContent = '索引监测不可用';
+    else if (w && w.ok !== false) pendingEl.textContent = embedWatchSummary(w);
+    else pendingEl.textContent = state.embedWatchError || '正在检查索引变化…';
+  }
+
+  const showUpdate = usable && pending > 0 && !busy;
+  if (updateBtn) {
+    updateBtn.hidden = !showUpdate;
+    updateBtn.disabled = !showUpdate || state.embedWatchBusy;
+  }
+
+  let msg = '';
+  if (usable && w) {
+    const smsg = typeof w.message === 'string' ? w.message.trim() : '';
+    if (w.autoState === 'error') msg = smsg || '自动更新失败';
+    else if (smsg) msg = smsg;
+    else if (w.autoState === 'waiting') msg = '等待空闲后自动更新…';
+  }
+  if (state.embedWatchError) msg = state.embedWatchError;
+
+  if (autoBtn) {
+    const showAuto = usable;
+    const on = showAuto && !!w && !!w.autoIndex;
+    autoBtn.hidden = !showAuto;
+    autoBtn.disabled = !showAuto || state.embedAutoSaving;
+    autoBtn.classList.toggle('on', on);
+    autoBtn.setAttribute('aria-checked', on ? 'true' : 'false');
+    const label = autoBtn.querySelector<HTMLElement>('.embed-auto-label');
+    if (label) label.textContent = `空闲自动更新：${on ? '开' : '关'}`;
+    autoBtn.title = on ? '空闲时自动更新索引已开启，点击关闭' : '空闲时自动更新索引已关闭，点击开启';
+  }
+
+  if (msgEl) {
+    msgEl.hidden = !msg;
+    msgEl.textContent = msg;
+    msgEl.classList.toggle('is-warn', !!state.embedWatchError || (usable && w?.autoState === 'error'));
+  }
+}
+
+function stopEmbedWatchPolling(): void {
+  if (embedWatchTimer !== undefined) {
+    window.clearTimeout(embedWatchTimer);
+    embedWatchTimer = undefined;
+  }
+}
+
+/** 仅窗口可见时每 3s 检查一次索引变化；旧后端没有该 API 时静默停表。 */
+function scheduleEmbedWatchPoll(): void {
+  stopEmbedWatchPolling();
+  if (embedWatchUnsupported || document.visibilityState !== 'visible') return;
+  embedWatchTimer = window.setTimeout(() => {
+    embedWatchTimer = undefined;
+    if (document.visibilityState !== 'visible') return;
+    void refreshEmbedWatchStatus();
+  }, EMBED_WATCH_POLL_MS);
+}
+
+async function refreshEmbedWatchStatus(): Promise<void> {
+  const api = getApi();
+  if (!api || typeof api.embedWatchStatus !== 'function') {
+    embedWatchUnsupported = true;
+    stopEmbedWatchPolling();
+    state.embedWatch = null;
+    state.embedWatchError = '';
+    renderEmbedWatch();
+    applyEmbedWatchPill();
+    return;
+  }
+  embedWatchUnsupported = false;
+  if (embedWatchInFlight) return;
+  embedWatchInFlight = true;
+  try {
+    const res = await api.embedWatchStatus();
+    if (res && typeof res === 'object' && res.ok !== false) {
+      state.embedWatch = res;
+      state.embedWatchError = '';
+      // 自动/后台索引已启动但本地 embedState 还停在 idle/paused/done：拉一次 embedStatus，
+      // 让现有进度条与 1.5s 自适应轮询重新接管。refreshEmbedStatus 不反向调用 watch，避免递归。
+      const needSync = (res.workerState === 'running' && state.embedState !== 'running')
+        || (res.workerState === 'paused' && state.embedState !== 'paused');
+      if (needSync) void kickEmbedStatusFromWatch();
+    } else {
+      state.embedWatch = null;
+      const msg = res && typeof res.message === 'string' ? res.message.trim() : '';
+      state.embedWatchError = msg ? (msg.includes('索引监测不可用') ? msg : `索引监测不可用：${msg}`) : '索引监测不可用';
+    }
+  } catch {
+    state.embedWatchError = state.embedWatch ? '索引监测暂时不可用，稍后自动重试' : '索引监测不可用';
+  } finally {
+    embedWatchInFlight = false;
+    renderEmbedWatch();
+    applyEmbedWatchPill();
+    scheduleEmbedWatchPoll();
+  }
+}
+
+async function kickEmbedStatusFromWatch(): Promise<void> {
+  if (embedStatusFromWatchBusy) return;
+  embedStatusFromWatchBusy = true;
+  try {
+    await refreshEmbedStatus();
+  } finally {
+    embedStatusFromWatchBusy = false;
+  }
+}
+
+/** 「立即更新」：走现有 embedControl('start') 的增量启动，不绕过原有状态/提示逻辑。 */
+async function updateEmbedIndexNow(): Promise<void> {
+  if (state.embedWatchBusy) return;
+  const w = state.embedWatch;
+  if (!w || w.ok === false) return;
+  const pending = Math.max(0, Number(w.pending) || 0);
+  if (pending <= 0 || embedWatchBusyWorker(w)) return;
+  state.embedWatchBusy = true;
+  renderEmbedWatch();
+  try {
+    await embedControl('start');
+  } finally {
+    state.embedWatchBusy = false;
+    renderEmbedWatch();
+    void refreshEmbedWatchStatus();
+  }
+}
+
+async function toggleAutoIndex(): Promise<void> {
+  if (state.embedAutoSaving) return;
+  const w = state.embedWatch;
+  if (!w || w.ok === false) return;
+  const api = getApi();
+  if (!api || typeof api.saveEmbedSettings !== 'function') {
+    toast('当前后端不支持保存空闲自动更新设置');
+    return;
+  }
+  const next = !w.autoIndex;
+  state.embedAutoSaving = true;
+  renderEmbedWatch();
+  let saved = false;
+  try {
+    const res = await api.saveEmbedSettings({ autoIndexEnabled: next });
+    if (!res || res.ok === false) {
+      toast((res && res.message) || '保存空闲自动更新设置失败');
+      return;
+    }
+    const effective = res.settings && typeof res.settings.autoIndexEnabled === 'boolean' ? res.settings.autoIndexEnabled : next;
+    const cur = state.embedWatch ?? w;
+    state.embedWatch = { ...cur, autoIndex: effective };
+    state.embedWatchError = '';
+    saved = true;
+    toast(effective ? '已开启空闲自动更新' : '已关闭空闲自动更新');
+  } catch {
+    toast('保存空闲自动更新设置失败');
+    return;
+  } finally {
+    state.embedAutoSaving = false;
+    renderEmbedWatch();
+  }
+  if (saved) await refreshEmbedWatchStatus();
+}
+
+/* ============================================================
+ * 首次使用向导 · 环境体检
+ * ============================================================ */
+
+const EMBED_HEALTH_GLYPH: Record<EmbedHealthStatus, string> = { ok: '✓', warn: '!', error: '✕' };
+const EMBED_HEALTH_WORD: Record<EmbedHealthStatus, string> = { ok: '正常', warn: '提醒', error: '需处理' };
+let embedHealthReturnFocus: HTMLElement | null = null;
+
+function normalizeEmbedHealthStatus(status: unknown): EmbedHealthStatus {
+  return status === 'ok' || status === 'warn' || status === 'error' ? status : 'warn';
+}
+
+function isEmbedHealthModalOpen(): boolean {
+  const modal = document.getElementById('embedHealthModal');
+  return !!modal && !modal.hidden;
+}
+
+function closeEmbedHealthModal(): void {
+  const modal = document.getElementById('embedHealthModal');
+  if (!modal || modal.hidden) return;
+  modal.hidden = true;
+  // 让尚未返回的体检结果失效；下次打开会重新跑一遍完整检查。
+  state.embedHealthSeq += 1;
+  state.embedHealthLoading = false;
+  const back = embedHealthReturnFocus;
+  embedHealthReturnFocus = null;
+  if (back && back.isConnected) back.focus();
+}
+
+function openEmbedHealthModal(): void {
+  const modal = document.getElementById('embedHealthModal');
+  if (!modal) return;
+  const active = document.activeElement;
+  embedHealthReturnFocus = active instanceof HTMLElement && active !== document.body ? active : null;
+  state.embedHealth = null;
+  state.embedHealthError = '';
+  state.embedHealthLoading = false;
+  modal.hidden = false;
+  modal.scrollTop = 0;
+  renderEmbedHealth();
+  document.getElementById('embedHealthClose')?.focus();
+  void runEmbedHealthCheck();
+}
+
+async function runEmbedHealthCheck(): Promise<void> {
+  const api = getApi();
+  const seq = ++state.embedHealthSeq;
+  state.embedHealth = null;
+  state.embedHealthError = '';
+  if (!api || typeof api.embedHealthCheck !== 'function') {
+    state.embedHealthLoading = false;
+    state.embedHealthError = '当前后端不支持环境体检，请重启应用';
+    renderEmbedHealth();
+    return;
+  }
+  state.embedHealthLoading = true;
+  renderEmbedHealth();
+  try {
+    const res = await api.embedHealthCheck();
+    if (seq !== state.embedHealthSeq) return;
+    if (!res || !Array.isArray(res.checks) || res.checks.some((c) => !c || typeof c !== 'object')) {
+      state.embedHealth = null;
+      state.embedHealthError = '环境体检返回的数据不完整，请重新体检';
+    } else {
+      state.embedHealth = res;
+    }
+  } catch (err) {
+    if (seq !== state.embedHealthSeq) return;
+    state.embedHealth = null;
+    const detail = err instanceof Error && err.message ? err.message.trim() : '';
+    state.embedHealthError = detail ? `环境体检失败：${detail.slice(0, 240)}` : '环境体检失败，请稍后重试';
+  } finally {
+    if (seq === state.embedHealthSeq) {
+      state.embedHealthLoading = false;
+      renderEmbedHealth();
+    }
+  }
+}
+
+function renderEmbedHealth(): void {
+  const summaryEl = document.getElementById('embedHealthSummary');
+  const listEl = document.getElementById('embedHealthList');
+  const rerunBtn = document.getElementById('embedHealthRerun') as HTMLButtonElement | null;
+  if (!summaryEl && !listEl && !rerunBtn) return;
+  const setSummary = (text: string, tone: 'loading' | 'ok' | 'warn' | 'error'): void => {
+    if (!summaryEl) return;
+    summaryEl.textContent = text;
+    summaryEl.className = `health-summary is-${tone}`;
+  };
+  if (rerunBtn) {
+    rerunBtn.disabled = state.embedHealthLoading;
+    rerunBtn.textContent = state.embedHealthLoading ? '正在体检…' : '重新体检';
+  }
+  if (state.embedHealthLoading) {
+    setSummary('正在检查模型、Python 依赖与资源目录…', 'loading');
+    if (listEl) listEl.innerHTML = '<div class="health-empty health-loading" role="status">正在检查…</div>';
+    return;
+  }
+  if (state.embedHealthError) {
+    setSummary(state.embedHealthError, 'error');
+    if (listEl) listEl.innerHTML = '<div class="health-empty">修复后点击「重新体检」再次检查。</div>';
+    return;
+  }
+  const res = state.embedHealth;
+  if (!res) {
+    setSummary('正在检查模型、Python 依赖与资源目录…', 'loading');
+    if (listEl) listEl.innerHTML = '';
+    return;
+  }
+  const checks = res.checks;
+  let warnCount = 0;
+  let errorCount = 0;
+  for (const c of checks) {
+    const st = normalizeEmbedHealthStatus(c.status);
+    if (st === 'warn') warnCount += 1;
+    else if (st === 'error') errorCount += 1;
+  }
+  let summary = '';
+  let tone: 'ok' | 'warn' | 'error' = 'ok';
+  if (checks.length === 0) {
+    summary = '体检没有返回检查项，请重新体检';
+    tone = 'error';
+  } else if (errorCount > 0) {
+    summary = `还有 ${errorCount} 项需要处理，按下方提示修复后重新体检`;
+    tone = 'error';
+  } else if (warnCount > 0) {
+    // 仅剩提醒时环境仍可用：即使后端整体 ok=false，也按提醒（warn）呈现，而不是红色错误。
+    summary = `环境可用，但有 ${warnCount} 项提醒`;
+    tone = 'warn';
+  } else if (!res.ok) {
+    summary = '环境尚未就绪，请按下方提示处理后重新体检';
+    tone = 'error';
+  } else {
+    summary = '环境已就绪，可以开始索引';
+    tone = 'ok';
+  }
+  setSummary(summary, tone);
+  if (listEl) {
+    listEl.innerHTML = checks.length === 0
+      ? '<div class="health-empty">体检没有返回检查项，请重新体检。</div>'
+      : checks.map((c) => {
+        const status = normalizeEmbedHealthStatus(c.status);
+        const id = String(c.id ?? '');
+        const label = String(c.label ?? id);
+        const message = String(c.message ?? '');
+        const hint = typeof c.hint === 'string' ? c.hint.trim() : '';
+        return `<div class="health-row status-${status}" data-check-id="${esc(id)}" role="listitem">
+          <span class="health-icon" aria-hidden="true">${EMBED_HEALTH_GLYPH[status]}</span>
+          <div class="health-main">
+            <div class="health-title"><span class="health-label">${esc(label)}</span><span class="health-status-text">${EMBED_HEALTH_WORD[status]}</span></div>
+            <div class="health-message">${esc(message)}</div>
+            ${hint ? `<div class="health-hint">${esc(hint)}</div>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+  }
 }
 
 /* ============================================================
@@ -4399,6 +4834,34 @@ function handleClick(e: MouseEvent): void {
   if (collectionItem) {
     const id = collectionItem.dataset.collectionId ?? '';
     if (id) toggleCollection(id);
+    return;
+  }
+
+  /* ---- 首次使用向导 · 环境体检 ---- */
+  if (target.closest('#embedHealthBtn')) {
+    openEmbedHealthModal();
+    return;
+  }
+  if (target.closest('#embedHealthClose') || target.closest('#embedHealthDone')) {
+    closeEmbedHealthModal();
+    return;
+  }
+  if (target.id === 'embedHealthModal') {
+    closeEmbedHealthModal();
+    return;
+  }
+  if (target.closest('#embedHealthRerun')) {
+    void runEmbedHealthCheck();
+    return;
+  }
+
+  /* ---- 增量索引监测：立即更新 / 空闲自动更新开关 ---- */
+  if (target.closest('#embedUpdateBtn')) {
+    void updateEmbedIndexNow();
+    return;
+  }
+  if (target.closest('#embedAutoBtn')) {
+    void toggleAutoIndex();
     return;
   }
 
@@ -4837,6 +5300,25 @@ function getShortcutTarget(): { path: string; kind: string; card: HTMLElement | 
 
 function handleKeydown(e: KeyboardEvent): void {
   const keyTarget = e.target instanceof HTMLElement ? e.target : null;
+  if (e.key === 'Tab' && isEmbedHealthModalOpen()) {
+    // 环境体检弹窗内的焦点循环：Tab 只在本弹窗可用按钮之间移动。
+    const modal = document.getElementById('embedHealthModal');
+    const focusables = modal ? Array.from(modal.querySelectorAll<HTMLElement>('button:not([disabled]):not([hidden])')) : [];
+    if (modal && focusables.length > 0) {
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || !modal.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !modal.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  }
   if (keyTarget?.id === 'folderPathInput') {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -4899,6 +5381,7 @@ function handleKeydown(e: KeyboardEvent): void {
     if (isTagDefsModalOpen()) closeTagDefsModal();
     closeCustomResModal();
     closeCollectionModal();
+    closeEmbedHealthModal();
     return;
   }
   if (!isEditableElement(keyTarget) && !hasOpenModal() && !e.ctrlKey && !e.metaKey && !e.altKey) {

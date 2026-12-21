@@ -21,6 +21,8 @@ import {
 import { probeProject, supervisorAction } from './supervisor.cjs';
 import { rescanWorkflows } from './workflows.cjs';
 import { embedPause, embedRetag, embedStart, embedStatus, embedTags, ensureTagDefs, getEmbedSettings, saveEmbedSettings, tagDeleteDef, tagSaveDef } from './embed.cjs';
+import { getIndexWatchState, startIndexWatch, stopIndexWatch } from './index-watch.cjs';
+import { runEmbedHealthCheck } from './embed-health.cjs';
 import { startFileDrag } from './drag.cjs';
 import { agentSearchSemantic, agentSearchTags, buildAgentConfigView, saveAgentConfigPatch, startAgentBridge, stopAgentBridge } from './agent.cjs';
 import { createCollectionFromSelection, deleteCollection, listCollectionSummaries, setWorkspaceSelection } from './workspace.cjs';
@@ -60,6 +62,8 @@ if (isSmoke) {
     try { fs.rmSync(smokeDir, { recursive: true, force: true }); } catch { /* 上次残留可能仍被占用 */ }
     fs.mkdirSync(smokeDir, { recursive: true });
     smokeUserDataDir = smokeDir;
+    // 冒烟必须保持通用空配置：不加载本机可能存在的 local-projects 私有模块。
+    process.env.LRC_LOCAL_PROJECTS_DIR = path.join(smokeDir, 'no-local-projects');
     app.setPath('userData', smokeUserDataDir);
   } catch {
     /* 创建失败时退回 Electron 默认目录 */
@@ -267,7 +271,9 @@ ipcMain.handle('embed:pause', () => embedPause());
 ipcMain.handle('embed:status', () => embedStatus());
 ipcMain.handle('embed:tags', (_event, projectId: unknown) => embedTags(projectId));
 ipcMain.handle('embed:get-settings', () => getEmbedSettings());
-ipcMain.handle('embed:save-settings', (_event, patch: unknown) => saveEmbedSettings((patch && typeof patch === 'object' ? patch : {}) as { modelPath?: unknown }));
+ipcMain.handle('embed:save-settings', (_event, patch: unknown) => saveEmbedSettings((patch && typeof patch === 'object' ? patch : {}) as { modelPath?: unknown; autoIndexEnabled?: unknown }));
+ipcMain.handle('embed:watch-status', () => getIndexWatchState());
+ipcMain.handle('embed:health-check', () => runEmbedHealthCheck());
 
 ipcMain.handle('workflows:rescan', (_event, projectId: unknown) => rescanWorkflows(projectId));
 ipcMain.handle('tags:defs', () => ensureTagDefs());
@@ -340,6 +346,7 @@ app.whenReady().then(async () => {
   registerMediaProtocol();
   Menu.setApplicationMenu(null);
   if (!isSmoke) {
+    startIndexWatch();
     try {
       await startAgentBridge();
     } catch (err) {
@@ -353,6 +360,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', () => {
+  stopIndexWatch();
   stopAgentBridge();
   stopSemanticWorker();
 });

@@ -5,9 +5,9 @@ import { app, nativeImage, shell } from 'electron';
 import {
   addCustomProject,
   deleteCustomProject,
-  findCustomProject,
-  listCustomProjects,
-  updateCustomProject,
+  findProject,
+  listAllProjects,
+  updateProjectRecord,
 } from './project-config.cjs';
 
 export type MediaKind = 'image' | 'video' | 'audio' | 'design' | 'model' | 'file' | 'other';
@@ -141,8 +141,8 @@ function rootForProject(pid: string): string {
   if (!pid) return '';
   const custom = readCustomResources().find((r) => r.id === pid);
   if (custom) return custom.path;
-  const customProject = findCustomProject(pid);
-  if (customProject) return customProject.resourceDir;
+  const project = findProject(pid);
+  if (project) return project.resourceDir;
   return '';
 }
 
@@ -159,7 +159,7 @@ export function setProjectPath(
       const res = updateCustomResource(pid, { path: clean });
       if (!res.ok) return { ok: false, message: res.message };
     } else {
-      const res = updateCustomProject(pid, { resourceDir: clean });
+      const res = updateProjectRecord(pid, { resourceDir: clean });
       if (!res.ok) return { ok: false, message: res.message };
     }
     return { ok: true, projectId: pid, path: clean };
@@ -168,7 +168,7 @@ export function setProjectPath(
 }
 
 function isCustomProject(pid: string): boolean {
-  return readCustomResources().some((r) => r.id === pid) || !!findCustomProject(pid);
+  return readCustomResources().some((r) => r.id === pid) || !!findProject(pid);
 }
 
 const KIND_BY_EXT: Record<string, MediaKind> = {
@@ -236,7 +236,7 @@ export function getEmbedRoots(): Record<string, string> {
   for (const r of readCustomResources()) {
     if (r.path) roots[r.id] = r.path;
   }
-  for (const c of listCustomProjects()) {
+  for (const c of listAllProjects()) {
     if (c.resourceDir) roots[c.id] = c.resourceDir;
   }
   return roots;
@@ -551,6 +551,10 @@ export interface ProjectConfigViewEntry {
   script: string;
   resourceDir: string;
   hidden: boolean;
+  /** custom = 用户自己添加；embedded = 来自 local-projects/ 本地可插拔模块 */
+  source: 'custom' | 'embedded';
+  moduleId?: string;
+  moduleName?: string;
 }
 
 export interface ProjectConfigView {
@@ -558,7 +562,7 @@ export interface ProjectConfigView {
 }
 
 export function getProjectConfigView(): ProjectConfigView {
-  const custom: ProjectConfigViewEntry[] = listCustomProjects().map((c) => ({
+  const custom: ProjectConfigViewEntry[] = listAllProjects().map((c) => ({
     id: c.id,
     shortName: c.shortName,
     name: c.name,
@@ -566,6 +570,9 @@ export function getProjectConfigView(): ProjectConfigView {
     script: c.script,
     resourceDir: c.resourceDir,
     hidden: c.hidden,
+    source: c.source,
+    ...(c.moduleId ? { moduleId: c.moduleId } : {}),
+    ...(c.moduleName ? { moduleName: c.moduleName } : {}),
   }));
   return { custom };
 }
@@ -587,7 +594,7 @@ export function updateProjectSettings(
   id: unknown,
   patch: { shortName?: unknown; name?: unknown; script?: unknown; launchPath?: unknown; resourceDir?: unknown; hidden?: unknown },
 ): { ok: boolean; message?: string; project?: unknown; config?: ProjectConfigView } {
-  const res = updateCustomProject(id, patch);
+  const res = updateProjectRecord(id, patch);
   if (!res.ok) return { ok: false, message: res.message };
   return { ok: true, message: '已更新项目', project: res.project, config: getProjectConfigView() };
 }

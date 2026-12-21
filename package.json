@@ -70,6 +70,10 @@
       {
         "from": "data/media-taxonomy.json",
         "to": "data/media-taxonomy.json"
+      },
+      {
+        "from": "local-projects",
+        "to": "local-projects"
       }
     ]
   },

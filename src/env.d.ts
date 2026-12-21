@@ -131,6 +131,9 @@ interface ProjectConfigEntry {
   script: string;
   resourceDir: string;
   hidden: boolean;
+  source?: 'custom' | 'embedded';
+  moduleId?: string;
+  moduleName?: string;
 }
 
 interface ProjectConfigView {
@@ -142,12 +145,6 @@ interface ProjectConfigResult {
   message?: string;
   config?: ProjectConfigView;
   project?: ProjectConfigEntry;
-}
-
-interface EmbedSettingsResult {
-  ok: boolean;
-  message?: string;
-  settings?: { modelPath: string };
 }
 
 interface AgentConfigState {
@@ -269,6 +266,64 @@ interface RelayActionResult {
 }
 
 declare global {
+  type IndexAutoState = 'off' | 'idle' | 'waiting' | 'starting' | 'error';
+
+  interface IndexWatchProject {
+    projectId: string;
+    root: string;
+    pending: number;
+    added: number;
+    modified: number;
+    removed: number;
+    files: number;
+    indexed: boolean;
+  }
+
+  interface IndexWatchState {
+    ok: boolean;
+    pending: number;
+    added: number;
+    modified: number;
+    removed: number;
+    files: number;
+    roots: number;
+    scanning: boolean;
+    autoIndex: boolean;
+    autoIdleMs: number;
+    autoState: IndexAutoState;
+    workerState: 'idle' | 'running' | 'paused' | 'done' | 'error';
+    message?: string;
+    updatedAt: string;
+    projects: IndexWatchProject[];
+  }
+
+  interface EmbedSettings {
+    modelPath: string;
+    autoIndexEnabled?: boolean;
+  }
+
+  interface EmbedSettingsResult {
+    ok: boolean;
+    message?: string;
+    settings?: EmbedSettings;
+  }
+
+  type EmbedHealthStatus = 'ok' | 'warn' | 'error';
+
+  interface EmbedHealthCheck {
+    id: string;
+    label: string;
+    status: EmbedHealthStatus;
+    message: string;
+    hint?: string;
+  }
+
+  interface EmbedHealthResult {
+    ok: boolean;
+    checks: EmbedHealthCheck[];
+    checkedAt: string;
+  }
+
   interface Window {
     api: {
       getAppInfo: () => Promise<AppInfo>;
@@ -285,9 +340,11 @@ declare global {
       embedStart: () => Promise<EmbedResult>;
       embedPause: () => Promise<EmbedResult>;
       embedStatus: () => Promise<EmbedStatusResult>;
+      embedWatchStatus?: () => Promise<IndexWatchState>;
+      embedHealthCheck?: () => Promise<EmbedHealthResult>;
       embedTags: (projectId: string) => Promise<EmbedTagsResult>;
       getEmbedSettings?: () => Promise<EmbedSettingsResult>;
-      saveEmbedSettings?: (patch: { modelPath?: string }) => Promise<EmbedSettingsResult>;
+      saveEmbedSettings?: (patch: { modelPath?: string; autoIndexEnabled?: boolean }) => Promise<EmbedSettingsResult>;
       rescanWorkflows: (projectId: string) => Promise<{ file: string; format: string; nodeCount: number; tags: string[]; evidence: Record<string, string[]>; size: number; mtime: string }[]>;
       tagDefs: () => Promise<TagDefs>;
       tagSaveDef: (tag: TagDef, threshold?: number) => Promise<TagDefResult>;

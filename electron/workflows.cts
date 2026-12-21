@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { findCustomProject } from './project-config.cjs';
+import { findProject } from './project-config.cjs';
 
 export interface ScannedWorkflow {
   file: string;
@@ -23,7 +23,7 @@ const WORKFLOW_SUBDIRS: Record<string, string[]> = {
 function workflowDirs(pid: string): string[] {
   const subdirs = WORKFLOW_SUBDIRS[pid];
   if (!subdirs) return [];
-  const meta = findCustomProject(pid);
+  const meta = findProject(pid);
   if (!meta || !meta.launchPath) return [];
   return subdirs.map((sub) => path.join(meta.launchPath, sub));
 }

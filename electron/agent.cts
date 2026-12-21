@@ -29,7 +29,7 @@ export interface AgentProject {
   /** 项目名（左栏下方小字） */
   projectName: string;
   hidden: boolean;
-  source: 'custom' | 'custom-resource';
+  source: 'custom' | 'embedded' | 'custom-resource';
   launchPath: string;
   script: string;
   resourceDir: string;
@@ -170,7 +170,7 @@ export function listAgentProjects(includeHidden = true): AgentProject[] {
       name: entry.shortName,
       projectName: entry.name,
       hidden: entry.hidden,
-      source: 'custom',
+      source: entry.source,
       launchPath: entry.launchPath,
       script: entry.script,
       resourceDir: entry.resourceDir,

@@ -33,6 +33,7 @@ export interface EmbedTagsResult {
 /** 应用设置里的嵌入模型配置（写在 userData/embed-settings.json，不入库） */
 export interface EmbedSettings {
   modelPath: string;
+  autoIndexEnabled: boolean;
 }
 
 export function embedSettingsFile(): string {
@@ -42,56 +43,93 @@ export function embedSettingsFile(): string {
 export function readEmbedSettings(): EmbedSettings {
   try {
     const raw = JSON.parse(fs.readFileSync(embedSettingsFile(), 'utf8')) as Record<string, unknown>;
-    if (raw && typeof raw === 'object' && typeof raw.modelPath === 'string') {
-      return { modelPath: raw.modelPath.trim() };
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      return {
+        modelPath: typeof raw.modelPath === 'string' ? raw.modelPath.trim() : '',
+        autoIndexEnabled: raw.autoIndexEnabled === true,
+      };
     }
   } catch {
     /* 文件不存在或损坏：未配置 */
   }
-  return { modelPath: '' };
+  return { modelPath: '', autoIndexEnabled: false };
 }
 
 export function getEmbedSettings(): { ok: boolean; settings: EmbedSettings } {
   return { ok: true, settings: readEmbedSettings() };
 }
 
-/** 保存「设置 → 嵌入模型路径」；传空字符串表示清除设置 */
-export function saveEmbedSettings(patch: { modelPath?: unknown }): { ok: boolean; message?: string; settings?: EmbedSettings } {
-  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return { ok: false, message: '设置格式无效' };
-  const raw = typeof patch.modelPath === 'string' ? patch.modelPath.trim().replace(/^["']+|["']+$/g, '').trim() : '';
-  let modelPath = '';
-  if (raw) {
-    try {
-      modelPath = path.resolve(raw);
-    } catch {
-      modelPath = raw;
-    }
-    let isDir = false;
-    try {
-      isDir = fs.statSync(modelPath).isDirectory();
-    } catch {
-      isDir = false;
-    }
-    if (!isDir) return { ok: false, message: `模型目录不存在或不是文件夹：${raw}` };
+/** 保存嵌入设置；只更新 patch 中出现的字段，避免旧前端清掉新字段或新前端清掉模型路径 */
+export function saveEmbedSettings(patch: { modelPath?: unknown; autoIndexEnabled?: unknown }): { ok: boolean; message?: string; settings?: EmbedSettings } {
+  const current = readEmbedSettings();
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    return { ok: false, message: '设置格式无效', settings: current };
   }
-  const settings: EmbedSettings = { modelPath };
+  const hasOwn = (key: string): boolean => Object.prototype.hasOwnProperty.call(patch, key);
+  const hasModel = hasOwn('modelPath');
+  const hasAuto = hasOwn('autoIndexEnabled');
+  if (!hasModel && !hasAuto) {
+    return { ok: true, message: '嵌入设置未变更', settings: current };
+  }
+  const next: EmbedSettings = { ...current };
+  if (hasAuto) {
+    if (typeof patch.autoIndexEnabled !== 'boolean') {
+      return { ok: false, message: 'autoIndexEnabled 必须是布尔值', settings: current };
+    }
+    next.autoIndexEnabled = patch.autoIndexEnabled;
+  }
+  if (hasModel) {
+    if (typeof patch.modelPath !== 'string') {
+      return { ok: false, message: '模型路径必须是字符串', settings: current };
+    }
+    const raw = patch.modelPath.trim().replace(/^["']+|["']+$/g, '').trim();
+    let modelPath = '';
+    if (raw) {
+      try {
+        modelPath = path.resolve(raw);
+      } catch {
+        modelPath = raw;
+      }
+      let isDir = false;
+      try {
+        isDir = fs.statSync(modelPath).isDirectory();
+      } catch {
+        isDir = false;
+      }
+      if (!isDir) return { ok: false, message: `模型目录不存在或不是文件夹：${raw}`, settings: current };
+    }
+    next.modelPath = modelPath;
+  }
   try {
     fs.mkdirSync(path.dirname(embedSettingsFile()), { recursive: true });
-    fs.writeFileSync(embedSettingsFile(), JSON.stringify(settings, null, 2), 'utf8');
+    fs.writeFileSync(embedSettingsFile(), JSON.stringify(next, null, 2), 'utf8');
   } catch (err) {
-    return { ok: false, message: `保存嵌入模型设置失败：${String(err).slice(0, 160)}` };
+    return { ok: false, message: `保存嵌入设置失败：${String(err).slice(0, 160)}`, settings: current };
   }
-  return { ok: true, message: modelPath ? '已保存嵌入模型路径' : '已清除嵌入模型路径', settings };
+  let message = '';
+  if (hasModel && hasAuto) {
+    message = next.modelPath ? '已保存嵌入模型路径和自动更新设置' : '已清除嵌入模型路径并保存自动更新设置';
+  } else if (hasModel) {
+    message = next.modelPath ? '已保存嵌入模型路径' : '已清除嵌入模型路径';
+  } else {
+    message = next.autoIndexEnabled ? '已开启空闲自动更新' : '已关闭空闲自动更新';
+  }
+  return { ok: true, message, settings: next };
 }
 
 /** 索引 worker 使用的 Python：优先环境变量 LRC_PYTHON，否则 PATH 中的 python */
-function resolvePython(): string {
+export function getConfiguredPython(): string {
   return (process.env.LRC_PYTHON || '').trim() || 'python';
 }
 
 /** 本地 Embedding 模型目录：优先用「设置」里保存的路径，未保存时回退环境变量 LRC_EMBED_MODEL */
-function resolveModelDir(): string {
+export function getResolvedModelDir(): string {
   return readEmbedSettings().modelPath || (process.env.LRC_EMBED_MODEL || '').trim();
+}
+
+/** 嵌入索引根目录：<userData>/embed/index（只计算路径，不创建目录） */
+export function resolveEmbedIndexDir(): string {
+  return path.resolve(app.getPath('userData'), 'embed', 'index');
 }
 
 /** 由当前已配置的根目录动态构造 worker 的 --roots 参数（id=path;...） */
@@ -101,7 +139,7 @@ function buildRootsArg(): string {
 }
 
 function resolveConfiguredModel(): { ok: boolean; dir: string; message?: string } {
-  const dir = resolveModelDir();
+  const dir = getResolvedModelDir();
   if (!dir) {
     return { ok: false, dir: '', message: '未配置嵌入模型目录，请在「项目设置 → 嵌入模型」中填写模型文件夹路径后重试' };
   }
@@ -140,7 +178,7 @@ function stateFile(): string {
 }
 
 function indexDir(): string {
-  return path.join(embedDir(), 'index');
+  return resolveEmbedIndexDir();
 }
 
 function workerLog(): string {
@@ -151,7 +189,7 @@ function workerPidFile(): string {
   return path.join(embedDir(), 'worker.pid');
 }
 
-function resolveWorkerScript(): string | null {
+export function resolveEmbedWorkerScript(): string | null {
   const candidates: string[] = [];
   try {
     candidates.push(path.join(app.getAppPath(), 'tools', 'embed_index.py'));
@@ -258,11 +296,11 @@ export function embedStart(): EmbedResult {
     const model = resolveConfiguredModel();
     if (!model.ok) return { ok: false, message: model.message };
 
-    const workerScript = resolveWorkerScript();
+    const workerScript = resolveEmbedWorkerScript();
     if (!workerScript) {
       return { ok: false, message: '找不到 tools/embed_index.py（打包时需把该文件一并包含）' };
     }
-    const python = resolvePython();
+    const python = getConfiguredPython();
     if (path.isAbsolute(python) && !fs.existsSync(python)) {
       return { ok: false, message: `Python 不存在：${python}` };
     }
@@ -520,7 +558,7 @@ export interface TagDefResult {
 }
 
 export function tagDefsFile(): string {
-  return path.join(embedDir(), 'tag-defs.json');
+  return path.join(app.getPath('userData'), 'embed', 'tag-defs.json');
 }
 
 const TAXONOMY_VERSION = 2;
@@ -581,7 +619,7 @@ function normTagLabel(label: string): string {
   return t.startsWith('#') ? t : `#${t}`;
 }
 
-function normalizeTagDefs(raw: unknown): TagDefs | null {
+export function normalizeTagDefs(raw: unknown): TagDefs | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   if (!Array.isArray(obj.tags)) return null;
@@ -769,11 +807,11 @@ export function embedRetag(projectId: unknown): EmbedResult {
     const model = resolveConfiguredModel();
     if (!model.ok) return { ok: false, message: model.message };
     ensureTagDefs();
-    const workerScript = resolveWorkerScript();
+    const workerScript = resolveEmbedWorkerScript();
     if (!workerScript) {
       return { ok: false, message: '找不到 tools/embed_index.py（打包时需把该文件一并包含）' };
     }
-    const python = resolvePython();
+    const python = getConfiguredPython();
     if (path.isAbsolute(python) && !fs.existsSync(python)) {
       return { ok: false, message: `Python 不存在：${python}` };
     }

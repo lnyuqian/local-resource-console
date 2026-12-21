@@ -48,7 +48,8 @@ function isAlive(pid) {
 }
 
 function cleanEnv(extra = {}) {
-  const env = { ...process.env, ...extra };
+  // 通用端到端测试使用空的本地模块目录，不依赖（也不会读取）当前仓库可能存在的本机私有模块。
+  const env = { ...process.env, LRC_LOCAL_PROJECTS_DIR: path.join(TEMP, 'no-local-projects'), ...extra };
   delete env.ELECTRON_RUN_AS_NODE;
   return env;
 }

@@ -1,14 +1,34 @@
 import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
+import { listEmbeddedProjects, seedEmbeddedOverridesFromLegacy, updateEmbeddedProject, type EmbeddedProjectPatch } from './local-projects.cjs';
 
 /**
- * 所有项目都由用户自行添加（应用不再内置任何项目）。
- * 每个项目有两个显示名称：
+ * 项目由两部分组成：
+ * - embedded：从本地可插拔模块（local-projects/）动态加载的内嵌项目，可由用户在 userData 中覆盖编辑/隐藏；
+ * - custom：用户在「项目设置 → ＋」中添加的自定义项目，保存在 userData/project-config.json。
+ *
+ * 两个显示名称：
  * - shortName：简称，显示在左栏条目上方（大字），如「音效」
  * - name：项目名，显示在左栏条目下方（小字），如「SFX」
  */
+export type ProjectSource = 'custom' | 'embedded';
+
 export interface CustomProjectDef {
+  id: string;
+  shortName: string;
+  name: string;
+  script: string;
+  launchPath: string;
+  resourceDir: string;
+  hidden: boolean;
+  source: ProjectSource;
+  moduleId?: string;
+  moduleName?: string;
+}
+
+/** project-config.json 中实际落盘的字段（source 由加载来源决定，不写进文件） */
+interface StoredCustomProjectDef {
   id: string;
   shortName: string;
   name: string;
@@ -20,17 +40,20 @@ export interface CustomProjectDef {
 
 interface ProjectConfigStore {
   version: number;
-  custom: CustomProjectDef[];
+  custom: StoredCustomProjectDef[];
 }
 
 const STORE_VERSION = 2;
-
 const LEGACY_CUSTOM_NAME = '自定义';
 
 let storeCache: ProjectConfigStore | null = null;
 
 function configFile(): string {
   return path.join(app.getPath('userData'), 'project-config.json');
+}
+
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
 function cleanText(raw: unknown, max = 500): string {
@@ -61,7 +84,7 @@ function normalizeStore(raw: unknown): NormalizeResult {
   const base = defaultStore();
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { store: base, migrated: false };
   const obj = raw as Record<string, unknown>;
-  const legacy = obj.version !== STORE_VERSION || Object.prototype.hasOwnProperty.call(obj, 'builtins');
+  const legacy = obj.version !== STORE_VERSION || hasOwn(obj, 'builtins');
   const usedShort = new Set<string>();
   const usedId = new Set<string>();
 
@@ -76,8 +99,8 @@ function normalizeStore(raw: unknown): NormalizeResult {
     return candidate;
   };
 
-  // 旧版内置项目（obj.builtins）全部丢弃，包括里面填写过的启动路径 / 脚本 / 资源目录，不再迁移。
-  // 只保留用户自己添加过的项目：新版直接读取简称 + 项目名；旧版只有一个名称 → 简称沿用原名，下方小字记为「自定义」
+  // 旧版内置项目本身由 local-projects/ 本地模块恢复；这里的旧 builtins 保存过的用户改名、路径与隐藏状态
+  // 会在 readStore() 里转入 embedded-projects-overrides.json。自定义项目仍按旧版结构迁移，不丢数据。
   if (Array.isArray(obj.custom)) {
     for (const item of obj.custom) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
@@ -90,7 +113,6 @@ function normalizeStore(raw: unknown): NormalizeResult {
         shortName = cleanText(o.shortName, 60);
         name = cleanText(o.name, 60);
         if (!shortName || !name) {
-          // 新版条目两个名称都必填；缺少时按旧版结构兜底
           const old = shortName || name;
           if (!old) continue;
           shortName = old;
@@ -131,12 +153,18 @@ function readStore(): ProjectConfigStore {
   const { store, migrated } = normalizeStore(raw);
   storeCache = store;
   if (existed && migrated) {
-    // 迁移前先备份旧配置，便于回滚；已有备份不覆盖
+    // 迁移前先备份旧配置，便于回滚；已有备份不覆盖。
     try {
       const backup = path.join(app.getPath('userData'), 'project-config.v1.bak.json');
       if (!fs.existsSync(backup)) fs.copyFileSync(file, backup);
     } catch {
       /* 备份失败不阻塞迁移 */
+    }
+    // 旧版内置项目在 project-config.json 中的用户修改先落入本地覆盖层，再由本地模块恢复全部内嵌项目。
+    try {
+      seedEmbeddedOverridesFromLegacy((raw as Record<string, unknown> | null)?.builtins);
+    } catch {
+      /* ignore */
     }
     persistStore(store);
   }
@@ -154,19 +182,40 @@ function persistStore(store: ProjectConfigStore): void {
   }
 }
 
-export function listCustomProjects(): CustomProjectDef[] {
-  return readStore().custom.map((c) => ({ ...c }));
+function toCustomProject(c: StoredCustomProjectDef): CustomProjectDef {
+  return { ...c, source: 'custom' };
 }
 
+/** 仅返回用户自定义项目（不包含本地模块加载的内嵌项目）。 */
+export function listCustomProjects(): CustomProjectDef[] {
+  return readStore().custom.map(toCustomProject);
+}
+
+/** 返回全部项目：内嵌项目在前（保持模块中顺序），用户自定义项目在后。 */
+export function listAllProjects(): CustomProjectDef[] {
+  // 先读自定义项目以触发旧版迁移/内置覆盖层写入，再读内嵌模块，保证首次列表就应用旧版隐藏与改名。
+  const custom = listCustomProjects();
+  const embedded: CustomProjectDef[] = listEmbeddedProjects().map((p) => ({ ...p }));
+  const customIds = new Set(custom.map((c) => c.id));
+  return [...embedded.filter((p) => !customIds.has(p.id)), ...custom];
+}
+
+/** 仅查找用户自定义项目。 */
 export function findCustomProject(id: string): CustomProjectDef | null {
   if (!id) return null;
   const found = readStore().custom.find((c) => c.id === id);
-  return found ? { ...found } : null;
+  return found ? toCustomProject(found) : null;
 }
 
-function shortNameTaken(store: ProjectConfigStore, shortName: string, exceptIndex = -1): boolean {
+/** 查找任意项目（内嵌或自定义）。 */
+export function findProject(id: string): CustomProjectDef | null {
+  if (!id) return null;
+  return listAllProjects().find((p) => p.id === id) ?? null;
+}
+
+function shortNameTaken(shortName: string, exceptId = ''): boolean {
   const key = shortName.toLowerCase();
-  return store.custom.some((c, i) => i !== exceptIndex && c.shortName.toLowerCase() === key);
+  return listAllProjects().some((p) => p.id !== exceptId && p.shortName.toLowerCase() === key);
 }
 
 export function addCustomProject(payload: {
@@ -182,21 +231,21 @@ export function addCustomProject(payload: {
   if (!shortName) return { ok: false, message: '请填写简称' };
   if (!name) return { ok: false, message: '请填写项目名' };
   const store = readStore();
-  if (shortNameTaken(store, shortName)) {
+  if (shortNameTaken(shortName)) {
     return { ok: false, message: `简称已存在：${shortName}` };
   }
   const id = `proj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-  const project: CustomProjectDef = {
+  const project: StoredCustomProjectDef = {
     id,
     shortName,
     name,
     script: cleanPath(payload?.script),
     launchPath: cleanPath(payload?.launchPath),
     resourceDir: cleanPath(payload?.resourceDir),
-    hidden: (payload as { hidden?: unknown } | undefined)?.hidden === true,
+    hidden: payload?.hidden === true,
   };
   persistStore({ ...store, custom: [...store.custom, project] });
-  return { ok: true, project: { ...project } };
+  return { ok: true, project: toCustomProject(project) };
 }
 
 export function updateCustomProject(
@@ -210,36 +259,54 @@ export function updateCustomProject(
   const prev = store.custom[idx];
   let shortName = prev.shortName;
   let name = prev.name;
-  if (patch && Object.prototype.hasOwnProperty.call(patch, 'shortName')) {
+  if (patch && hasOwn(patch, 'shortName')) {
     const clean = cleanText(patch.shortName, 60);
     if (!clean) return { ok: false, message: '请填写简称' };
-    if (shortNameTaken(store, clean, idx)) {
-      return { ok: false, message: `简称已存在：${clean}` };
-    }
+    if (shortNameTaken(clean, pid)) return { ok: false, message: `简称已存在：${clean}` };
     shortName = clean;
   }
-  if (patch && Object.prototype.hasOwnProperty.call(patch, 'name')) {
+  if (patch && hasOwn(patch, 'name')) {
     const clean = cleanText(patch.name, 60);
     if (!clean) return { ok: false, message: '请填写项目名' };
     name = clean;
   }
-  const next: CustomProjectDef = {
+  const next: StoredCustomProjectDef = {
     ...prev,
     shortName,
     name,
-    script: patch && Object.prototype.hasOwnProperty.call(patch, 'script') ? cleanPath(patch.script) : prev.script,
-    launchPath: patch && Object.prototype.hasOwnProperty.call(patch, 'launchPath') ? cleanPath(patch.launchPath) : prev.launchPath,
-    resourceDir: patch && Object.prototype.hasOwnProperty.call(patch, 'resourceDir') ? cleanPath(patch.resourceDir) : prev.resourceDir,
+    script: patch && hasOwn(patch, 'script') ? cleanPath(patch.script) : prev.script,
+    launchPath: patch && hasOwn(patch, 'launchPath') ? cleanPath(patch.launchPath) : prev.launchPath,
+    resourceDir: patch && hasOwn(patch, 'resourceDir') ? cleanPath(patch.resourceDir) : prev.resourceDir,
     hidden: patch && typeof patch.hidden === 'boolean' ? patch.hidden : prev.hidden,
   };
   const custom = store.custom.slice();
   custom[idx] = next;
   persistStore({ ...store, custom });
-  return { ok: true, project: { ...next } };
+  return { ok: true, project: toCustomProject(next) };
+}
+
+/** 通用更新入口：内嵌项目写 userData 覆盖层，自定义项目写 project-config.json。 */
+export function updateProjectRecord(
+  id: unknown,
+  patch: { shortName?: unknown; name?: unknown; script?: unknown; launchPath?: unknown; resourceDir?: unknown; hidden?: unknown },
+): { ok: boolean; message?: string; project?: CustomProjectDef } {
+  const pid = typeof id === 'string' ? id : '';
+  if (listEmbeddedProjects().some((p) => p.id === pid)) {
+    if (patch && hasOwn(patch, 'shortName')) {
+      const clean = cleanText(patch.shortName, 60);
+      if (!clean) return { ok: false, message: '请填写简称' };
+      if (shortNameTaken(clean, pid)) return { ok: false, message: `简称已存在：${clean}` };
+    }
+    return updateEmbeddedProject(pid, patch as EmbeddedProjectPatch);
+  }
+  return updateCustomProject(pid, patch);
 }
 
 export function deleteCustomProject(id: unknown): { ok: boolean; message?: string } {
   const pid = typeof id === 'string' ? id : '';
+  if (listEmbeddedProjects().some((p) => p.id === pid)) {
+    return { ok: false, message: '内嵌项目由本地模块提供，不能在这里删除；可关闭显示开关或移除本地模块' };
+  }
   const store = readStore();
   const next = store.custom.filter((c) => c.id !== pid);
   if (next.length === store.custom.length) return { ok: false, message: '找不到该项目' };
@@ -247,9 +314,9 @@ export function deleteCustomProject(id: unknown): { ok: boolean; message?: strin
   return { ok: true };
 }
 
-/** 启动覆盖：只认用户自己添加的项目；返回 name 用简称做提示文案 */
+/** 启动覆盖：内嵌项目与自定义项目都走通用启动器；返回 name 用简称做提示文案。 */
 export function getLaunchOverride(projectId: string): { name: string; script: string; launchPath: string } | null {
-  const custom = findCustomProject(typeof projectId === 'string' ? projectId : '');
-  if (!custom) return null;
-  return { name: custom.shortName || custom.name, script: custom.script, launchPath: custom.launchPath };
+  const project = findProject(typeof projectId === 'string' ? projectId : '');
+  if (!project) return null;
+  return { name: project.shortName || project.name, script: project.script, launchPath: project.launchPath };
 }

@@ -7,10 +7,14 @@
 ## 特性
 
 - **四栏桌面界面**：项目列表、项目信息与设置、搜索筛选、资源瀑布流分区展示。
-- **完全自定义的项目**：应用不内置任何项目，首次打开时左栏为空。点左下角齿轮进入「项目设置」，再点右上角「＋」添加项目：填写**简称**（左栏条目上方的大字，如「音效」）、**项目名**（左栏条目下方的小字，如「SFX」）、启动路径、启动脚本与资源目录。已有项目可修改、隐藏或删除，删除后对应资源显示一并消失。
+- **完全自定义的项目**：仓库不内置任何项目，干净克隆首次打开时左栏为空。点左下角齿轮进入「项目设置」，再点右上角「＋」添加项目：填写**简称**（左栏条目上方的大字，如「音效」）、**项目名**（左栏条目下方的小字，如「SFX」）、启动路径、启动脚本与资源目录。用户添加的项目可修改、隐藏或删除，删除后对应资源显示一并消失。
+- **本地可插拔项目模块**：可在本机放置被 `.gitignore` 排除的 `local-projects/<module>/module.json`，由后端动态加载为内嵌项目并合并到统一项目列表；`local-projects/README.md` 给出通用格式。内嵌项目在设置里可修改/隐藏但不能直接删除，修改和隐藏状态只写 `<userData>/embedded-projects-overrides.json`，不回写模块定义。该目录在打包时由 `extraResources` 带入。
+- **显示/隐藏拨动开关**：设置栏每张项目卡片第一行都有 `role="switch"` 拨动开关，内嵌项目和用户添加的项目都适用；关闭后只从侧栏、顶部项目栏与资源选择中隐藏，设置卡片仍在，随时可重新显示，不删除数据。
 - **通用脚本启动**：项目槽位可绑定 `.bat`、`.cmd`、`.ps1`、`.py`、`.exe` 启动脚本，不依赖任何特定私有运行时。`.py` 使用 `LRC_PYTHON`，默认回退到 PATH 中的 `python`。
 - **资源扫描与浏览**：按项目配置的资源目录扫描真实文件，资源目录为空时显示空状态；支持分页、懒加载、放大预览和按标签筛选等交互。
 - **本地索引、标签与语义搜索**：可选用 Python 嵌入 worker 为图片、视频、音频生成多维媒体标签与向量索引；搜索栏切到「语义」后可用自然语言跨项目子目录按向量相似度检索已索引媒体（首次查询会加载本地文本模型；分数只作排序参考）。
+- **增量索引监测与空闲自动更新**：应用运行期间监测已配置的资源目录，在 Embedding 卡片显示待更新数量与新增/修改/删除明细；点「立即更新」调用同一个增量 worker，也可开启「空闲自动更新」，在文件停止变化并等待空闲后自动发起增量索引（默认关闭，设置保存在 `<userData>/embed-settings.json` 的 `autoIndexEnabled`）。文件监听不可用或漏事件时有 60 秒兜底扫描。
+- **首次使用向导 · 环境体检**：在「项目设置 → 嵌入模型」点击体检按钮，一次检查模型目录、Python 解释器、运行依赖（真实 import numpy / torch / sentence_transformers 等）、标签词表、项目资源目录、索引状态，并给出逐项修复提示；无 GPU 时仅提示 CPU 可用，不阻挡使用。
 - **共享工作集**：界面中多选的文件会同步给本地桥的 `get_selection`；可把选中资源保存为命名收藏集（`<userData>/collections.json`），在第三栏点击筛选，也通过 MCP/CLI 读取。收藏集与当前选中通过「资源检索与工作集」开关统一开放。
 - **接力动作**：资源卡右键或选项栏「接力」可复制绝对/相对路径、AI 清单（Markdown）、JSON 清单，用系统默认应用打开或在资源管理器中显示；「项目设置」可配置外部 `.exe/.com` 工具（`<userData>/relay-tools.json`）直接打开选中文件/`.blend`/`.psd` 等。
 - **MCP / CLI 接入**：应用内提供仅监听 `127.0.0.1` 的本地工具桥，每次启动生成随机令牌；`agent/lrc-agent.mjs` 是零第三方依赖的 MCP stdio server 与 CLI，含项目、标签、语义、选中与收藏集工具。
@@ -23,7 +27,7 @@
 | 区域 | 主要内容 |
 | --- | --- |
 | 最左栏 | 用户添加的项目列表与底部齿轮。初始为空，只显示齿轮。每个条目上方大字是简称，下方小字是项目名。 |
-| 第二栏 | 展示当前项目的简称、项目名、启动脚本、启动路径与资源目录。点击齿轮后，顶部出现「项目设置 / MCP-CLI」标签：前者用于添加、编辑、隐藏、删除项目和配置嵌入模型路径，后者管理 MCP、CLI、标签检索开关并复制配置。 |
+| 第二栏 | 展示当前项目的简称、项目名、启动脚本、启动路径与资源目录。点击齿轮后，顶部出现「项目设置 / MCP-CLI」标签：前者用于添加、编辑项目和配置嵌入模型路径；每张项目卡片第一行有显示/隐藏拨动开关，内嵌项目带「内嵌」标记且不提供删除按钮；后者管理 MCP、CLI、标签检索开关并复制配置。 |
 | 第三栏 | 搜索、文件夹、时间、标签等筛选入口，以及由索引生成的标签区。标签区只展示当前项目实际生成的结果。 |
 | 第四栏 | 只展示用户配置的资源目录里真实扫描到的文件，支持分页与按需加载预览；没有项目、资源目录未配置或为空时显示空状态，不展示任何内置示例。 |
 
@@ -47,23 +51,23 @@ npm run dev
 
 ## 首次配置
 
-1. 启动应用后点击最左栏底部齿轮，确认第二栏顶部处于「项目设置」；初始没有项目，只有右上角的「＋」。
-2. 点「＋」展开添加表单，填写**简称**（上方大字）、**项目名**（下方小字）、**启动路径**、**启动脚本**、**资源目录**，点「确定添加」。不需要的项目可以隐藏或删除；也可以在顶部项目栏点「＋」单独添加自定义资源。
+1. 启动应用后点击最左栏底部齿轮，确认第二栏顶部处于「项目设置」；干净仓库初始没有项目，只有右上角的「＋」；若本机放置了 `local-projects/` 模块，则会显示模块带来的内嵌项目。
+2. 点「＋」展开添加表单，填写**简称**（上方大字）、**项目名**（下方小字）、**启动路径**、**启动脚本**、**资源目录**，点「确定添加」。用户添加的项目可隐藏或删除；内嵌模块项目可在卡片第一行用拨动开关隐藏/显示，或修改后保存到本地覆盖层，不能在设置中直接删除；也可以在顶部项目栏点「＋」单独添加自定义资源。
 3. 启动脚本按需填写 `.bat`、`.cmd`、`.ps1`、`.py` 或 `.exe` 文件。`.py` 脚本若不在 PATH 的 `python` 下运行，请先设置 `LRC_PYTHON`。应用不会猜测或自动启用任何未配置的私有启动器。
 4. 资源目录为空或未配置时，右侧资源区显示空状态；填入包含真实文件的目录后即可扫描和浏览。
-5. 如需标签索引：在「项目设置 → 嵌入模型」里填写本地模型文件夹路径并保存（例如 `C:\embeddinggemma-2\`）；路径保存在 `userData/embed-settings.json`，留空时回退环境变量 `LRC_EMBED_MODEL`。必要时设置 `LRC_PYTHON` 以及 `EMBED_INDEX_DEVICE`、`EMBED_INDEX_TAG_THRESHOLD` 等 worker 变量，并确保 Python 环境已装好嵌入依赖；随后在界面中对项目启动索引。未配置模型或依赖缺失时界面会提示未配置或索引失败。
+5. 如需标签索引：在「项目设置 → 嵌入模型」里填写本地模型文件夹路径并保存（例如 `C:\embeddinggemma-2\`）；路径保存在 `userData/embed-settings.json`，留空时回退环境变量 `LRC_EMBED_MODEL`。可先点「首次使用向导 · 环境体检」确认模型、Python、依赖与资源目录是否就绪；必要时设置 `LRC_PYTHON` 以及 `EMBED_INDEX_DEVICE`、`EMBED_INDEX_TAG_THRESHOLD` 等 worker 变量。随后在界面中对项目启动索引；需要自动维护时打开 Embedding 卡片中的「空闲自动更新」。
 6. 如需 Agent 接入：在齿轮面板切换到「MCP-CLI」，打开所需开关，再复制 MCP 配置或 CLI 命令。详见 [Agent 接入](docs/Agent接入.md)。
 
-> 首次运行时没有任何项目，左栏为空；所有项目与资源显示都来自用户自己的配置。
+> 干净克隆首次运行时没有任何项目，左栏为空；存在本地 `local-projects/` 模块时会额外显示这些内嵌项目。所有项目与资源显示都来自用户自己的配置。
 
 ## 隐私与数据边界
 
 - **仓库内容**：只提交源码与通用词表；不包含真实本机资源、开发者本机路径、模型、凭据、日志或已生成的索引。
-- **运行期数据**：应用自身的配置、项目状态、日志、标签定义、索引、收藏集与接力工具写入 Electron `userData`。Windows 安装版默认目录为 `%APPDATA%\本机资源管理器`，`npm run dev` 开发模式为 `%APPDATA%\本机资源管理器Dev`；可用 `LRC_USER_DATA` 指向隔离目录，让应用与 CLI/MCP 共用。常见运行期文件包括 `project-config.json`、`custom-resources.json`、`project-path-overrides.json`、`agent-config.json`、`agent-bridge.json`、`collections.json`、`relay-tools.json`、`supervisor-state.json`、`logs/` 与 `embed/`。
+- **运行期数据**：应用自身的配置、项目状态、日志、标签定义、索引、收藏集与接力工具写入 Electron `userData`。Windows 安装版默认目录为 `%APPDATA%\本机资源管理器`，`npm run dev` 开发模式为 `%APPDATA%\本机资源管理器Dev`；可用 `LRC_USER_DATA` 指向隔离目录，让应用与 CLI/MCP 共用。常见运行期文件包括 `project-config.json`、`embedded-projects-overrides.json`、`custom-resources.json`、`project-path-overrides.json`、`embed-settings.json`、`agent-config.json`、`agent-bridge.json`、`collections.json`、`relay-tools.json`、`supervisor-state.json`、`logs/` 与 `embed/`。
 - **本地工具桥**：只监听回环地址 `127.0.0.1` 的随机端口，每次启动生成 256-bit 随机令牌并写入 `<userData>\agent-bridge.json`。令牌不会出现在界面复制的 MCP/CLI 片段中。
 - **工具权限**：MCP、CLI 与「资源检索与工作集」开关在桥入口校验；关闭对应开关后请求会被拒绝。标签/语义/选中/收藏集查询只读取用户生成的项目索引、界面当前选中与本机收藏集；`project_control` 只操作应用中已经配置的项目。接力工具由本机界面配置，`openPathsWithTool` 仅接受已配置工具与资源根内仍存在的文件。
 - **路径披露**：`find_resources`、`search_semantic`、`get_selection`、`get_collection` 会把已确认存在、位于配置资源根内的文件绝对路径返回给已连接的客户端。只应向可信的 MCP 客户端或本机 CLI 开启接入。
-- **不要提交**：`embed/`、`agent-bridge.json`、`collections.json`、`relay-tools.json`、项目配置、日志、真实素材或 `data/workflow-tags*.json` 等工具生成物。`.gitignore` 已覆盖这些常见路径（运行期文件都在 `userData`，不在仓库）。
+- **不要提交**：`local-projects/` 下除 `README.md` 外的本地项目模块、`AGENTS.md`、`embed/`、`agent-bridge.json`、`collections.json`、`relay-tools.json`、`embed-settings.json`、`embedded-projects-overrides.json`、项目配置、日志、真实素材或 `data/workflow-tags*.json` 等工具生成物。`.gitignore` 已覆盖这些常见路径（运行期文件都在 `userData`，不在仓库）。
 
 ## 环境变量
 
@@ -78,6 +82,7 @@ npm run dev
 | `LRC_PYTHON` | 指定 Python 解释器路径 | `.py` 启动脚本与嵌入索引使用；未设置时使用 PATH 中的 `python`。 |
 | `LRC_EMBED_MODEL` | 本地嵌入模型目录（回退值） | 「项目设置 → 嵌入模型」里保存的模型目录优先；界面留空时才使用该环境变量。仓库不附带模型。 |
 | `LRC_NODE_EXECUTABLE` | 生成 MCP/CLI 片段时使用的 Node 可执行文件 | 未设置或路径无效时回退使用应用可执行文件的兼容调用；只影响面板复制的命令。 |
+| `LRC_LOCAL_PROJECTS_DIR` | 覆盖本地可插拔项目模块目录 | 未设置时开发模式读仓库根 `local-projects/`，打包后读 `<resources>/local-projects/`；显式设置后只读该目录。 |
 | `LRC_APP_EXE` | `lrc-agent.mjs` 自动拉起应用时使用的可执行文件路径 | 用于安装位置非默认或开发环境。 |
 | `LRC_APP_ARGS` | 自动拉起应用时附加的参数 | JSON 字符串数组，元素为传给应用的参数字符串；不设置则无附加参数。 |
 | `LRC_APP_CWD` | 自动拉起应用时的工作目录 | 未设置时使用应用可执行文件所在目录。 |
@@ -94,6 +99,8 @@ npm run dev
 | `EMBED_INDEX_GPU_BATCH` | GPU 批大小 | 默认 `0` 表示按空闲显存自动选择；正整数为手动指定的批大小。 |
 | `EMBED_INDEX_CPU_BATCH` | CPU 图片批大小 | 默认 `2`。 |
 | `EMBED_INDEX_CPU_THREADS` | CPU 线程数 | 默认 `8`。 |
+| `LRC_AUTO_INDEX_IDLE_MS` | 空闲自动更新的等待时间（毫秒） | 默认 `15000`；待更新统计保持稳定达到该时间后才自动调用增量索引，可用正数覆盖。 |
+| `LRC_AUTO_INDEX_RETRY_MS` | 自动更新失败后的重试冷却（毫秒） | 默认 `60000`；设置/模型路径或待更新签名变化时会重置冷却，可用正数覆盖。 |
 | `LRC_WORKFLOW_SRC` | 工作流分类工具的默认源目录 | 仅由 `tools/classify_workflows.py` 读取；命令行 `--src` 优先。 |
 
 ## 可用脚本
@@ -116,6 +123,7 @@ build/          应用图标与打包资源
 data/           通用媒体标签词表 media-taxonomy.json（workflow-tags*.json 为运行期生成物）
 docs/           接入指南与标签分类系统说明
 electron/       主进程、preload、项目配置、启停、资源扫描、索引管理与本地工具桥（.cts）
+local-projects/ 本地可插拔项目的通用格式说明与加载约定（实际模块声明不入库）
 src/            原生 TypeScript + CSS 渲染进程
 scripts/        开发启动、冒烟测试与 Agent 端到端校验脚本
 tools/          可选的 Python 工具，包括嵌入索引 worker

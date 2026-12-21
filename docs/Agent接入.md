@@ -49,7 +49,7 @@ node agent/lrc-agent.mjs mcp
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `list_projects` | 列出项目 id、简称（`name`）、项目名（`projectName`）、运行状态、启动脚本/路径与资源根目录；只包含用户在「项目设置」里添加的项目 | `include_hidden?`（默认 `true`） |
+| `list_projects` | 列出项目 id、简称（`name`）、项目名（`projectName`）、来源（`source`）、隐藏状态、运行状态、启动脚本/路径与资源根目录；包含用户添加的项目与本地可插拔模块加载的内嵌项目 | `include_hidden?`（默认 `true`） |
 | `project_control` | 只探测状态，或启动/停止项目 | 仅 `project`（id、简称或项目名）、`action: "status" \| "start" \| "stop"` |
 | `search_tags` | 搜索标签，返回标签名、计数与项目分布 | `query?`、`project?`、`limit?` |
 | `find_resources` | 按标签和/或文件名关键词查找真实资源 | `project?`、`tags?`、`query?`、`match?`、`kind?`、`limit?`、`offset?` |
@@ -61,6 +61,7 @@ node agent/lrc-agent.mjs mcp
 补充说明：
 
 - `search_tags` 与 `find_resources` 的 `project` 均可传项目 id 或显示名；省略时覆盖所有未隐藏项目。
+- `list_projects` 的 `source` 为 `custom`（用户添加）、`embedded`（本地 `local-projects/` 模块）或 `custom-resource`（顶部＋添加的独立资源）；`include_hidden: false` 会过滤掉隐藏项目。
 - `project_control` 是通用入口，不区分项目类型；没有旧版内置项目的专用调用方式，也不接受 `script`、`port`、`model`、`payload` 等覆盖参数（MCP 工具返回 `isError`，本地桥返回 `400 UNSUPPORTED_FIELDS`）。启动入口与工作目录只取「项目设置」里保存的启动脚本与启动路径。
 - `find_resources` 的 `tags` 是字符串数组，可省略 `#`；`match` 为 `all`（默认，全部命中）或 `any`；`query` 匹配文件名/相对路径/标签中的文本词。
 - `find_resources` 的 `kind` 可取 `image`、`video`、`audio`、`design`、`model`、`file`；`limit` 为每页条数（1–100，默认 20），`offset` 为分页偏移。
