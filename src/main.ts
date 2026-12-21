@@ -379,6 +379,8 @@ function getApi(): Partial<RendererApi> | undefined {
   return (window as unknown as { api?: Partial<RendererApi> }).api;
 }
 
+type SortMode = 'relevance' | 'newest' | 'oldest' | 'name' | 'size' | 'ext' | 'tag';
+
 const state = {
   project: '' as string,
   wfProject: '' as string,
@@ -402,6 +404,7 @@ const state = {
   col3Collapsed: false,
   mediaTagSelected: null as string | null,
   timeFilter: null as string | null,
+  sortMode: 'newest' as SortMode,
   embedTagsCache: {} as Partial<Record<string, EmbedTagsResult>>,
   search: '',
   semanticMode: false,
@@ -450,6 +453,7 @@ const ICON_OPEN = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" s
 const ICON_FOLDER = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
 const ICON_STOP = '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
 const ICON_SEARCH = '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>';
+const ICON_FILTER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16l-6 8v5l-4 2v-7z"/></svg>';
 const ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5l12 7-12 7z"/></svg>';
 const ICON_CLOSE = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 const ICON_GRID = '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>';
@@ -525,15 +529,6 @@ function appTemplate(): string {
         </div>
         <div class="filters-body" id="filtersBody">
           <div class="filters-top" id="filtersTop">
-            <div class="search" role="search">
-              ${ICON_SEARCH}
-              <input id="mediaSearch" type="search" placeholder="搜索产出、工作流、提示词…" aria-label="搜索产出" autocomplete="off" spellcheck="false"
-                style="flex:1;min-width:0;border:0;background:transparent;color:var(--ph-text);font-family:inherit;font-size:12px;outline:none;appearance:none;">
-              <button class="semantic-toggle" id="semanticToggle" type="button" aria-pressed="false" title="当前：关键词搜索 · 点击切换到语义搜索">关键词</button>
-              <kbd>Ctrl K</kbd>
-            </div>
-            <div class="semantic-status" id="semanticStatus" role="status" aria-live="polite" hidden></div>
-
             <div>
               <div class="group-label folder-head" id="folderHead"><span>文件夹</span></div>
               <div class="folder-list" id="folderList"><div class="wf-empty">加载中…</div></div>
@@ -585,24 +580,45 @@ function appTemplate(): string {
 
       <section class="canvas" aria-label="产物">
         <div class="options-bar">
-          <div class="chips options-time" id="optionsTime" role="group" aria-label="时间筛选">
-            <button class="chip" type="button" data-time="收藏"><span class="star-i">★</span>收藏</button>
-            <button class="chip" type="button" data-time="今天">今天</button>
-            <button class="chip" type="button" data-time="3天内">3天内</button>
-            <button class="chip" type="button" data-time="1周内">1周内</button>
-            <button class="chip" type="button" data-time="1月内">1月内</button>
+          <div class="options-left">
+            <div class="chips options-time" id="optionsTime" role="group" aria-label="快捷筛选">
+              <button class="chip" type="button" data-time="收藏"><span class="star-i">★</span>收藏</button>
+            </div>
+            <div class="options-dropdown">
+              <button class="chip options-filter-btn" id="dateFilterBtn" type="button" data-action="date-filter" aria-haspopup="menu" aria-expanded="false" aria-controls="dateFilterMenu" title="按修改时间筛选">${ICON_FILTER}<span id="dateFilterLabel">时间</span>${ICON_CHEVRON}</button>
+              <div class="options-menu date-filter-menu" id="dateFilterMenu" role="menu" aria-label="时间筛选" hidden>
+                <div class="options-menu-title">按修改时间筛选</div>
+                <button class="menu-item" type="button" role="menuitemradio" aria-checked="false" data-time="今天"><span>今天</span><span class="menu-check">✓</span></button>
+                <button class="menu-item" type="button" role="menuitemradio" aria-checked="false" data-time="3天内"><span>3天内</span><span class="menu-check">✓</span></button>
+                <button class="menu-item" type="button" role="menuitemradio" aria-checked="false" data-time="1周内"><span>1周内</span><span class="menu-check">✓</span></button>
+                <button class="menu-item" type="button" role="menuitemradio" aria-checked="false" data-time="1月内"><span>1月内</span><span class="menu-check">✓</span></button>
+                <div class="options-menu-sep" role="separator"></div>
+                <button class="menu-item" type="button" role="menuitemradio" aria-checked="false" data-time=""><span>不限时间</span><span class="menu-check">✓</span></button>
+              </div>
+            </div>
+            <div class="options-search-wrap">
+              <div class="search options-search" role="search">
+                ${ICON_SEARCH}
+                <input id="mediaSearch" type="search" placeholder="搜索产出、工作流、提示词…" aria-label="搜索产出" autocomplete="off" spellcheck="false"
+                  style="flex:1;min-width:0;border:0;background:transparent;color:var(--ph-text);font-family:inherit;font-size:12px;outline:none;appearance:none;">
+                <button class="semantic-toggle" id="semanticToggle" type="button" aria-pressed="false" title="当前：关键词搜索 · 点击切换到语义搜索">关键词</button>
+                <kbd>Ctrl K</kbd>
+              </div>
+              <div class="semantic-status options-status" id="semanticStatus" role="status" aria-live="polite" hidden></div>
+            </div>
           </div>
-          <span class="options-spacer"></span>
           <div class="view-mode-toggle" id="viewModeToggle" role="group" aria-label="图片预览模式">
             <button class="mode-btn" type="button" data-action="view-mode" data-mode="zoom" title="悬停图片自动放大">放大</button>
             <span class="mode-sep" aria-hidden="true">|</span>
             <button class="mode-btn" type="button" data-action="view-mode" data-mode="waterfall" title="悬停不放大，保持排版">瀑布流</button>
           </div>
           <button class="icon-btn" type="button" title="刷新资源" aria-label="刷新资源" data-action="refresh-assets">${ICON_REFRESH}</button>
-          <button class="select" type="button" data-action="sort">最新优先 ${ICON_CHEVRON}</button>
+          <div class="options-dropdown sort-dropdown">
+            <button class="select" id="sortBtn" type="button" data-action="sort" aria-haspopup="menu" aria-expanded="false" aria-controls="sortMenu"><span id="sortBtnLabel">最新优先</span> ${ICON_CHEVRON}</button>
+            <div class="options-menu sort-menu" id="sortMenu" role="menu" aria-label="排序方式" hidden></div>
+          </div>
           <button class="select relay-btn" id="relayBtn" type="button" title="对选中资源执行接力动作" disabled>接力 ▾</button>
           <button class="icon-btn" type="button" title="网格密度" aria-label="网格密度" data-action="grid-density">${ICON_GRID}</button>
-          <button class="btn editor" type="button" data-action="calibrate">手动校准标签</button>
         </div>
         <div class="masonry" id="masonry"></div>
       </section>
@@ -795,7 +811,8 @@ function applyProjectConfig(view: ProjectConfigView, rerender = true): void {
     state.selectedFiles.clear();
     const searchInput = document.getElementById('mediaSearch') as HTMLInputElement | null;
     if (searchInput) searchInput.value = '';
-    document.querySelectorAll<HTMLElement>('[data-time]').forEach((el) => el.classList.remove('on'));
+    updateDateFilterUI();
+    closeOptionMenus();
     closeRelayMenu();
     renderCollections();
     void scheduleWorkspaceSelectionSync();
@@ -1443,7 +1460,8 @@ function switchAssetProject(pid: string): void {
   state.mediaTagSelected = null;
   const search = document.getElementById('mediaSearch') as HTMLInputElement | null;
   if (search) search.value = '';
-  document.querySelectorAll<HTMLElement>('[data-time]').forEach((el) => el.classList.remove('on'));
+  updateDateFilterUI();
+  closeOptionMenus();
   clearSemanticState();
   state.activeCollectionId = null;
   closeRelayMenu();
@@ -2057,6 +2075,155 @@ function updateSemanticStatus(): void {
   el.classList.toggle('is-error', sem.status === 'error');
 }
 
+const SORT_MODE_LABELS: Record<SortMode, string> = {
+  relevance: '相关度优先',
+  newest: '最新优先',
+  oldest: '最旧优先',
+  name: '按名称',
+  size: '按大小',
+  ext: '按扩展名',
+  tag: '按标签名',
+};
+const SORT_MODE_OPTIONS: SortMode[] = ['newest', 'oldest', 'name', 'size', 'ext', 'tag'];
+
+function normalizeSortMode(raw: unknown): SortMode | null {
+  return raw === 'relevance' || raw === 'newest' || raw === 'oldest' || raw === 'name'
+    || raw === 'size' || raw === 'ext' || raw === 'tag' ? raw : null;
+}
+
+/** 语义模式下默认为相关度优先；离开语义模式时「相关度」自动回退到最新优先。 */
+function effectiveSortMode(): SortMode {
+  return state.sortMode === 'relevance' && !state.semanticMode ? 'newest' : state.sortMode;
+}
+
+function updateSortButtonUI(): void {
+  const mode = effectiveSortMode();
+  const label = document.getElementById('sortBtnLabel');
+  if (label) label.textContent = SORT_MODE_LABELS[mode];
+  const btn = document.getElementById('sortBtn');
+  if (btn) btn.title = `排序方式：${SORT_MODE_LABELS[mode]}`;
+}
+
+function buildSortMenuHtml(): string {
+  const active = effectiveSortMode();
+  const modes: SortMode[] = state.semanticMode ? ['relevance', ...SORT_MODE_OPTIONS] : SORT_MODE_OPTIONS.slice();
+  return `<div class="options-menu-title">排序方式</div>${modes.map((mode) => {
+    const text = mode === 'tag' ? '按标签名（同标签相邻）' : SORT_MODE_LABELS[mode];
+    const on = mode === active;
+    return `<button class="menu-item${on ? ' on' : ''}" type="button" role="menuitemradio" aria-checked="${on ? 'true' : 'false'}" data-sort="${mode}"><span>${esc(text)}</span><span class="menu-check">✓</span></button>`;
+  }).join('')}`;
+}
+
+function closeOptionMenus(): void {
+  for (const id of ['dateFilterMenu', 'sortMenu']) {
+    const menu = document.getElementById(id);
+    if (menu) menu.hidden = true;
+  }
+  for (const id of ['dateFilterBtn', 'sortBtn']) {
+    document.getElementById(id)?.setAttribute('aria-expanded', 'false');
+  }
+}
+
+/** 选项栏两个下拉（时间筛选 / 排序方式）：互斥打开，打开前收起其它临时菜单。 */
+function toggleOptionMenu(menuId: 'dateFilterMenu' | 'sortMenu'): void {
+  const menu = document.getElementById(menuId);
+  const wasOpen = !!menu && !menu.hidden;
+  closeOptionMenus();
+  if (wasOpen || !menu) return;
+  if (menuId === 'sortMenu') menu.innerHTML = buildSortMenuHtml();
+  menu.hidden = false;
+  document.getElementById(menuId === 'dateFilterMenu' ? 'dateFilterBtn' : 'sortBtn')?.setAttribute('aria-expanded', 'true');
+  closeAppMenu();
+  closeRelayMenu();
+}
+
+function applySortMode(raw: unknown): void {
+  const mode = normalizeSortMode(raw);
+  if (!mode) return;
+  if (mode === 'relevance' && !state.semanticMode) return;
+  state.sortMode = mode;
+  lsSet('lrc.sortMode', mode);
+  state.page = 0;
+  updateSortButtonUI();
+  closeOptionMenus();
+  renderMasonry();
+  toast(`排序：${SORT_MODE_LABELS[effectiveSortMode()]}`);
+}
+
+function compareMediaByName(a: MediaFile, b: MediaFile): number {
+  return a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+}
+
+/** 对可见列表应用排序。relevance 只在语义结果存在时保留原顺序。 */
+function sortMediaList(list: MediaFile[], mode: SortMode): MediaFile[] {
+  if (mode === 'relevance') {
+    if (state.semanticMode && state.search.trim() !== '' && state.semantic.status === 'done') return list;
+    return sortMediaList(list, 'newest');
+  }
+  const arr = list.slice();
+  if (mode === 'newest') {
+    arr.sort((a, b) => toMs(b.mtime) - toMs(a.mtime) || compareMediaByName(a, b));
+  } else if (mode === 'oldest') {
+    arr.sort((a, b) => toMs(a.mtime) - toMs(b.mtime) || compareMediaByName(a, b));
+  } else if (mode === 'name') {
+    arr.sort(compareMediaByName);
+  } else if (mode === 'size') {
+    arr.sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0) || compareMediaByName(a, b));
+  } else if (mode === 'ext') {
+    const extOf = (f: MediaFile): string => (fileExt(f.name) || '').toLowerCase();
+    arr.sort((a, b) => {
+      const ea = extOf(a); const eb = extOf(b);
+      if (ea !== eb) {
+        if (!ea) return 1;
+        if (!eb) return -1;
+        return ea.localeCompare(eb, 'en');
+      }
+      return compareMediaByName(a, b);
+    });
+  } else if (mode === 'tag') {
+    const keyCache = new Map<string, string>();
+    const tagKey = (f: MediaFile): string => {
+      const cached = keyCache.get(f.path);
+      if (cached !== undefined) return cached;
+      const tags = tagsForPath(state.project, f.path).slice()
+        .sort((a, b) => a.localeCompare(b, 'zh-Hans-CN', { numeric: true })).join('|');
+      keyCache.set(f.path, tags);
+      return tags;
+    };
+    arr.sort((a, b) => {
+      const ka = tagKey(a); const kb = tagKey(b);
+      if (ka !== kb) {
+        if (!ka) return 1;
+        if (!kb) return -1;
+        return ka.localeCompare(kb, 'zh-Hans-CN', { numeric: true });
+      }
+      return compareMediaByName(a, b);
+    });
+  }
+  return arr;
+}
+
+/** 同步时间筛选按钮文案与下拉选中态（收藏是独立快捷 chip，不在日期菜单里）。 */
+function updateDateFilterUI(): void {
+  const tf = state.timeFilter;
+  const isDate = !!tf && tf !== '收藏';
+  const btn = document.getElementById('dateFilterBtn');
+  const label = document.getElementById('dateFilterLabel');
+  if (btn) {
+    btn.classList.toggle('on', isDate);
+    btn.setAttribute('aria-label', isDate ? `时间筛选：${tf}` : '按时间筛选');
+    btn.title = isDate ? `时间筛选：${tf}（点击更改）` : '按修改时间筛选';
+  }
+  if (label) label.textContent = isDate ? String(tf) : '时间';
+  document.querySelectorAll<HTMLElement>('[data-time]').forEach((el) => {
+    const value = el.dataset.time ?? '';
+    const on = value ? value === tf : !tf;
+    el.classList.toggle('on', on);
+    if (el.getAttribute('role') === 'menuitemradio') el.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+}
+
+/** 搜索框（已整体移到选项栏）里的小模式开关：文案显示当前模式，点击在关键词/语义间切换。 */
 function updateSemanticToggleUI(): void {
   const btn = document.getElementById('semanticToggle');
   const search = document.getElementById('mediaSearch') as HTMLInputElement | null;
@@ -2182,13 +2349,23 @@ function toggleSemanticMode(): void {
   if (state.semanticMode) {
     // 语义 → 关键词：清空语义状态，按当前输入词恢复原关键词过滤
     state.semanticMode = false;
+    if (state.sortMode === 'relevance') {
+      state.sortMode = 'newest';
+      lsSet('lrc.sortMode', 'newest');
+    }
     clearSemanticState();
+    updateSortButtonUI();
     updateSemanticToggleUI();
     renderMasonry();
     return;
   }
   // 关键词 → 语义
   state.semanticMode = true;
+  if (state.sortMode === 'newest') {
+    state.sortMode = 'relevance';
+    lsSet('lrc.sortMode', 'relevance');
+  }
+  updateSortButtonUI();
   updateSemanticToggleUI();
   const pid = state.project;
   const query = state.search;
@@ -2590,6 +2767,7 @@ function openRelayMenu(paths: string[], x: number, y: number): void {
   }
   relayMenuPaths = unique;
   closeAppMenu();
+  closeOptionMenus();
   menu.innerHTML = relayMenuHtml(unique.length);
   menu.style.left = '0px';
   menu.style.top = '0px';
@@ -2985,9 +3163,26 @@ function assetKindLabel(kind: MediaFile['kind']): string {
   return '素材文件';
 }
 
-function toMs(n: number): number {
-  if (!n || !isFinite(n) || n <= 0) return 0;
-  return n < 1e12 ? n * 1000 : n;
+/** 后端返回的 mtime 是本地时间字符串（YYYY-MM-DD HH:mm:ss），语义命中可能直接给毫秒数字；两种都兼容。 */
+function toMs(n: number | string): number {
+  let v: number;
+  if (typeof n === 'string') {
+    const s = n.trim();
+    if (!s) return 0;
+    const direct = Number(s);
+    if (Number.isFinite(direct)) {
+      v = direct;
+    } else {
+      let parsed = Date.parse(s);
+      if (!Number.isFinite(parsed)) parsed = Date.parse(s.replace(' ', 'T'));
+      if (!Number.isFinite(parsed)) return 0;
+      v = parsed;
+    }
+  } else {
+    v = n;
+  }
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return v < 1e12 ? v * 1000 : v;
 }
 
 function formatFolderTime(ms: number): string {
@@ -3055,6 +3250,7 @@ interface VisibleMediaCache {
   semanticRev: number;
   collectionId: string | null;
   collectionRef: CollectionSummary | undefined;
+  sortMode: SortMode;
   list: MediaFile[];
 }
 let visibleMediaCache: VisibleMediaCache | null = null;
@@ -3086,6 +3282,7 @@ function visibleMediaFiles(): MediaFile[] {
     && cached.semanticRev === state.semanticRev
     && cached.collectionId === collectionId
     && cached.collectionRef === collection
+    && cached.sortMode === state.sortMode
   ) return cached.list;
   let list: MediaFile[];
   if (semanticActive) {
@@ -3150,6 +3347,7 @@ function visibleMediaFiles(): MediaFile[] {
       list = list.filter((f) => allowed.has(f.path));
     }
   }
+  list = sortMediaList(list, effectiveSortMode());
   visibleMediaCache = {
     source: state.currentFiles,
     project: state.project,
@@ -3163,6 +3361,7 @@ function visibleMediaFiles(): MediaFile[] {
     semanticRev: state.semanticRev,
     collectionId,
     collectionRef: collection,
+    sortMode: state.sortMode,
     list,
   };
   return list;
@@ -4698,6 +4897,15 @@ function handleClick(e: MouseEvent): void {
   }
   if (relayMenuEl && !relayMenuEl.hidden && !target.closest('#relayMenu')) closeRelayMenu();
 
+  /* ---- 选项栏排序菜单项 / 点击外部关闭日期与排序下拉 ---- */
+  const sortChoice = target.closest<HTMLElement>('#sortMenu [data-sort]');
+  if (sortChoice) {
+    e.preventDefault();
+    applySortMode(sortChoice.dataset.sort ?? '');
+    return;
+  }
+  if (!target.closest('.options-dropdown')) closeOptionMenus();
+
   /* ---- 自绘标题栏窗口按钮 ---- */
   const winBtn = target.closest<HTMLElement>('[data-win]');
   if (winBtn) {
@@ -5076,8 +5284,10 @@ function handleClick(e: MouseEvent): void {
     applyColumnCollapse();
   } else if (action === 'reclassify') {
     toast('自动分类待接入：需加载 EmbeddingGemma 2 图像/音频编码器');
+  } else if (action === 'date-filter') {
+    toggleOptionMenu('dateFilterMenu');
   } else if (action === 'sort') {
-    toast('排序方式：最新优先（示例）');
+    toggleOptionMenu('sortMenu');
   } else if (action === 'grid-density') {
     const cycle = [5, 4, 3, 6];
     const idx = cycle.indexOf(state.gridColumns);
@@ -5094,8 +5304,6 @@ function handleClick(e: MouseEvent): void {
       if (mode === 'waterfall') closeZoom();
       toast(mode === 'waterfall' ? '瀑布流模式：悬停不放大' : '放大模式：悬停图片自动放大');
     }
-  } else if (action === 'calibrate') {
-    toast('手动校准标签待接入');
   } else if (action === 'collapse-filters') {
     state.col3Collapsed = true;
     applyColumnCollapse();
@@ -5142,9 +5350,8 @@ function handleMediaTagClick(e: MouseEvent): void {
     const label = timeChip.dataset.time ?? '';
     state.timeFilter = state.timeFilter === label ? null : (label || null);
     state.page = 0;
-    document.querySelectorAll<HTMLElement>('[data-time]').forEach((c) => {
-      c.classList.toggle('on', c.dataset.time === state.timeFilter);
-    });
+    updateDateFilterUI();
+    closeOptionMenus();
     renderMasonry();
   }
 }
@@ -5369,6 +5576,7 @@ function handleKeydown(e: KeyboardEvent): void {
   if (e.key === 'Escape') {
     closeAppMenu();
     closeRelayMenu();
+    closeOptionMenus();
     const videoOverlay = document.getElementById('videoOverlay');
     if (videoOverlay && !videoOverlay.hidden) {
       closeVideoPlayer();
@@ -5432,11 +5640,15 @@ function init(): void {
   state.favorites = loadFavorites();
   const savedViewMode = lsGet('lrc.viewMode');
   if (savedViewMode === 'waterfall') state.viewMode = 'waterfall';
+  const savedSortMode = normalizeSortMode(lsGet('lrc.sortMode'));
+  if (savedSortMode && savedSortMode !== 'relevance') state.sortMode = savedSortMode;
   applyProjectConfig(defaultProjectConfigView(), false);
 
   root.innerHTML = appTemplate();
   updateViewModeUI();
   updateTagDefButtons();
+  updateSortButtonUI();
+  updateDateFilterUI();
   updateSemanticToggleUI();
   renderCollections();
   renderRail();
@@ -5492,10 +5704,10 @@ function init(): void {
     e.preventDefault();
     openRelayMenu(relayPathsForCard(path), e.clientX, e.clientY);
   });
-  // 滚动 / 窗口失焦时收起接力菜单
-  document.addEventListener('scroll', () => { closeRelayMenu(); }, true);
-  window.addEventListener('blur', () => { closeRelayMenu(); });
-  window.addEventListener('resize', () => { closeRelayMenu(); });
+  // 滚动 / 窗口失焦时收起接力菜单与选项栏下拉
+  document.addEventListener('scroll', () => { closeRelayMenu(); closeOptionMenus(); }, true);
+  window.addEventListener('blur', () => { closeRelayMenu(); closeOptionMenus(); });
+  window.addEventListener('resize', () => { closeRelayMenu(); closeOptionMenus(); });
   document.addEventListener('submit', (e) => {
     const form = e.target instanceof HTMLFormElement ? e.target : null;
     if (form?.id === 'agentNameForm') {

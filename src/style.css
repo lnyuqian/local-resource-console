@@ -516,13 +516,11 @@
   /* ===== 开源示例：未配置本机目录时的合成示例提示与占位卡片 ===== */
   .c2-path.is-empty { font-family: inherit; color: var(--ph-soft); }
 
-  /* ===== 2026-12-21: 语义搜索切换按钮 / 状态小字 ===== */
+  /* ===== 2026-12-21: 搜索框内的小模式开关（搜索框整体在选项栏） / 状态小字 ===== */
   .semantic-toggle { flex: none; height: 20px; padding: 0 6px; border: 1px solid var(--ph-hairline); border-radius: 5px; background: var(--ph-control); color: var(--ph-soft); font-size: 10.5px; line-height: 1; white-space: nowrap; }
   .semantic-toggle:hover { background: var(--ph-control-hover); color: var(--ph-text); }
   .semantic-toggle.on { background: var(--ph-accent); color: var(--ph-on-accent); border-color: transparent; font-weight: 600; }
   .semantic-toggle.on:hover { background: var(--ph-accent-bright); color: var(--ph-on-accent); }
-  /* 搜索框只有 228px：切换按钮加入后隐藏 Ctrl K 提示，给输入框留宽度（快捷键 Ctrl+K 仍可用） */
-  .search .semantic-toggle ~ kbd { display: none; }
   .semantic-status { flex: none; margin: -4px 2px 0; font-size: 10.5px; line-height: 1.45; color: var(--ph-soft); word-break: break-word; }
   .semantic-status[hidden] { display: none; }
   .semantic-status.is-loading { color: var(--ph-muted); }
@@ -618,3 +616,22 @@
   .health-hint { font-size: 10.5px; line-height: 1.5; color: var(--ph-soft); white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
   .health-empty { padding: 10px 4px; font-size: 11px; line-height: 1.55; color: var(--ph-soft); }
   .health-loading::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--ph-warning-text); animation: semantic-pulse 1s ease-in-out infinite; }
+  /* ===== 2026-12-21: 选项栏 · 时间筛选下拉 / 排序菜单 ===== */
+  .options-left { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; }
+  .options-search-wrap { position: relative; flex: 1 1 220px; min-width: 138px; max-width: 340px; }
+  .options-search { height: 24px; padding: 0 6px; gap: 5px; border-radius: 7px; min-width: 0; }
+  .options-search kbd { display: none; }
+  .options-status { position: absolute; top: calc(100% + 5px); left: 0; z-index: 320; margin: 0; padding: 4px 8px; max-width: 340px; border-radius: 6px; background: var(--ph-panel); box-shadow: var(--ph-depth-raised), inset 0 0 0 1px var(--ph-stroke-strong); }
+  .options-dropdown { position: relative; flex: none; }
+  .options-menu { position: absolute; top: calc(100% + 5px); left: 0; z-index: 320; min-width: 176px; padding: 5px; display: flex; flex-direction: column; gap: 1px; border-radius: 8px; background: var(--ph-panel); box-shadow: var(--ph-depth-raised), inset 0 0 0 1px var(--ph-stroke-strong); }
+  .options-menu[hidden] { display: none; }
+  .sort-dropdown .options-menu { left: auto; right: 0; min-width: 196px; }
+  .options-menu-title { padding: 3px 8px 5px; font-family: var(--font-mono); font-size: 10px; color: var(--ph-soft); white-space: nowrap; }
+  .options-menu .menu-item { height: 27px; }
+  .options-menu .menu-item.on { background: rgba(255,255,255,.08); color: var(--ph-text); }
+  .options-menu .menu-check { flex: none; font-size: 11px; opacity: 0; color: var(--ph-accent-bright); }
+  .options-menu .menu-item.on .menu-check { opacity: 1; }
+  .options-menu-sep { flex: none; height: 1px; margin: 3px 4px; background: var(--ph-stroke-strong); }
+  .options-filter-btn svg { flex: none; }
+  .options-filter-btn > svg:first-child { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.5; }
+  .options-filter-btn > svg:last-child { width: 10px; height: 10px; stroke: currentColor; fill: none; stroke-width: 1.5; opacity: .8; }
