@@ -14,5 +14,7 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    // 渲染层只运行在项目自带的 Electron（Chromium 现代内核）中，无需为旧浏览器降级语法。
+    target: 'esnext',
   },
 });

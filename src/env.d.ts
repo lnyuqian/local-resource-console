@@ -123,7 +123,9 @@ interface CustomResourceResult {
 
 interface ProjectConfigEntry {
   id: string;
-  builtin: boolean;
+  /** 简称：左栏上方大字 */
+  shortName: string;
+  /** 项目名：左栏下方小字 */
   name: string;
   launchPath: string;
   script: string;
@@ -132,7 +134,6 @@ interface ProjectConfigEntry {
 }
 
 interface ProjectConfigView {
-  builtins: ProjectConfigEntry[];
   custom: ProjectConfigEntry[];
 }
 
@@ -141,6 +142,12 @@ interface ProjectConfigResult {
   message?: string;
   config?: ProjectConfigView;
   project?: ProjectConfigEntry;
+}
+
+interface EmbedSettingsResult {
+  ok: boolean;
+  message?: string;
+  settings?: { modelPath: string };
 }
 
 interface AgentConfigState {
@@ -195,11 +202,13 @@ declare global {
       getAssetThumbnail: (filePath: string) => Promise<FileThumbnailResult>;
       openAssetPath: (filePath: string) => Promise<OpenAssetResult>;
       probeProject: (projectId: string) => Promise<ProbeResult>;
-      supervisorAction: (projectId: string, action: 'start' | 'stop', payload?: { script?: string; port?: string; model?: string }) => Promise<SupervisorResult>;
+      supervisorAction: (projectId: string, action: 'start' | 'stop') => Promise<SupervisorResult>;
       embedStart: () => Promise<EmbedResult>;
       embedPause: () => Promise<EmbedResult>;
       embedStatus: () => Promise<EmbedStatusResult>;
       embedTags: (projectId: string) => Promise<EmbedTagsResult>;
+      getEmbedSettings?: () => Promise<EmbedSettingsResult>;
+      saveEmbedSettings?: (patch: { modelPath?: string }) => Promise<EmbedSettingsResult>;
       rescanWorkflows: (projectId: string) => Promise<{ file: string; format: string; nodeCount: number; tags: string[]; evidence: Record<string, string[]>; size: number; mtime: string }[]>;
       tagDefs: () => Promise<TagDefs>;
       tagSaveDef: (tag: TagDef, threshold?: number) => Promise<TagDefResult>;
@@ -211,7 +220,6 @@ declare global {
       updateCustomResource?: (id: string, patch: { name?: string; path?: string }) => Promise<CustomResourceResult>;
       setProjectPath?: (projectId: string, resourcePath: string) => Promise<{ ok: boolean; message?: string; projectId?: string; path?: string }>;
       getProjectConfig?: () => Promise<ProjectConfigView>;
-      saveBuiltinProject?: (id: string, patch: Record<string, unknown>) => Promise<ProjectConfigResult>;
       addProject?: (payload: Record<string, unknown>) => Promise<ProjectConfigResult>;
       updateProject?: (id: string, patch: Record<string, unknown>) => Promise<ProjectConfigResult>;
       deleteProject?: (id: string) => Promise<ProjectConfigResult>;

@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { getBuiltinMeta } from './project-config.cjs';
+import { findCustomProject } from './project-config.cjs';
 
 export interface ScannedWorkflow {
   file: string;
@@ -12,8 +12,8 @@ export interface ScannedWorkflow {
   mtime: string;
 }
 
-// 各项目真实工作流目录（按顺序扫描并合并）；跟随「项目设置」里的启动路径，
-// 这样左栏项目路径被修改后，刷新按钮仍扫描新项目目录下的工作流。
+// 已知工作流目录约定（按顺序扫描并合并）；跟随「项目设置」里的启动路径。
+// 键是项目 id；只有从旧版内置项目迁移过来的项目（保留原 id）才命中这些约定。
 const WORKFLOW_SUBDIRS: Record<string, string[]> = {
   'comfy-img': ['ComfyUI\\user\\default\\workflows'],
   'comfy-h3': ['工作流', 'ComfyUI\\user\\default\\workflows'],
@@ -23,7 +23,7 @@ const WORKFLOW_SUBDIRS: Record<string, string[]> = {
 function workflowDirs(pid: string): string[] {
   const subdirs = WORKFLOW_SUBDIRS[pid];
   if (!subdirs) return [];
-  const meta = getBuiltinMeta(pid);
+  const meta = findCustomProject(pid);
   if (!meta || !meta.launchPath) return [];
   return subdirs.map((sub) => path.join(meta.launchPath, sub));
 }

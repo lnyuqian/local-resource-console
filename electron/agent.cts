@@ -22,10 +22,12 @@ export interface AgentConfig {
 
 export interface AgentProject {
   id: string;
+  /** 简称（主显示名，左栏上方大字） */
   name: string;
-  builtin: boolean;
+  /** 项目名（左栏下方小字） */
+  projectName: string;
   hidden: boolean;
-  source: 'builtin' | 'custom' | 'custom-resource';
+  source: 'custom' | 'custom-resource';
   launchPath: string;
   script: string;
   resourceDir: string;
@@ -158,15 +160,15 @@ export function listAgentProjects(includeHidden = true): AgentProject[] {
   const view = getProjectConfigView();
   const out: AgentProject[] = [];
   const seen = new Set<string>();
-  for (const entry of [...view.builtins, ...view.custom]) {
+  for (const entry of view.custom) {
     if (!includeHidden && entry.hidden) continue;
     seen.add(entry.id);
     out.push({
       id: entry.id,
-      name: entry.name,
-      builtin: entry.builtin,
+      name: entry.shortName,
+      projectName: entry.name,
       hidden: entry.hidden,
-      source: entry.builtin ? 'builtin' : 'custom',
+      source: 'custom',
       launchPath: entry.launchPath,
       script: entry.script,
       resourceDir: entry.resourceDir,
@@ -179,7 +181,7 @@ export function listAgentProjects(includeHidden = true): AgentProject[] {
     out.push({
       id: resource.id,
       name: resource.name,
-      builtin: false,
+      projectName: '',
       hidden: false,
       source: 'custom-resource',
       launchPath: '',
@@ -195,7 +197,8 @@ function resolveAgentProject(ref: unknown): AgentProject {
   if (!raw) throw new AgentRequestError(400, 'PROJECT_REQUIRED', '请提供项目 id 或名称');
   const projects = listAgentProjects(true);
   const found = projects.find((p) => p.id === raw)
-    ?? projects.find((p) => p.name.toLocaleLowerCase() === raw.toLocaleLowerCase());
+    ?? projects.find((p) => p.name.toLocaleLowerCase() === raw.toLocaleLowerCase())
+    ?? projects.find((p) => !!p.projectName && p.projectName.toLocaleLowerCase() === raw.toLocaleLowerCase());
   if (!found) {
     const ids = projects.map((p) => `${p.id}(${p.name})`).join('、');
     throw new AgentRequestError(404, 'PROJECT_NOT_FOUND', `找不到项目「${raw}」；可用项目：${ids}`);
@@ -222,7 +225,7 @@ export async function agentListProjects(options?: { includeHidden?: boolean; pro
     return {
       id: p.id,
       name: p.name,
-      builtin: p.builtin,
+      projectName: p.projectName,
       hidden: p.hidden,
       source: p.source,
       launchPath: p.launchPath,
@@ -242,6 +245,13 @@ export async function agentListProjects(options?: { includeHidden?: boolean; pro
 }
 
 export async function agentProjectControl(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  // 通用入口：只认项目标识与动作。旧版按项目类型传 script/port/model/payload 的调用方式已移除，
+  // 启停参数一律取「项目设置」里保存的启动脚本与启动路径。
+  const allowed = new Set(['projectId', 'project', 'name', 'action']);
+  const unsupported = Object.keys(body).filter((key) => !allowed.has(key));
+  if (unsupported.length) {
+    throw new AgentRequestError(400, 'UNSUPPORTED_FIELDS', `project_control 不接受字段：${unsupported.join('、')}；启停入口只取项目设置中保存的启动脚本与路径`);
+  }
   const projectRef = body.projectId ?? body.project ?? body.name;
   const project = resolveAgentProject(projectRef);
   const action = typeof body.action === 'string' ? body.action.toLowerCase() : '';
@@ -259,17 +269,7 @@ export async function agentProjectControl(body: Record<string, unknown>): Promis
       ...(state.detail ? { detail: state.detail } : {}),
     };
   }
-  let payload: { script?: string; port?: string; model?: string } | undefined;
-  const rawPayload = body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
-    ? body.payload as Record<string, unknown>
-    : body;
-  if (rawPayload && ['script', 'port', 'model'].some((key) => typeof rawPayload[key] === 'string' && rawPayload[key] !== '')) {
-    payload = {};
-    for (const key of ['script', 'port', 'model'] as const) {
-      if (typeof rawPayload[key] === 'string') payload[key] = rawPayload[key] as string;
-    }
-  }
-  const result = await supervisorAction(project.id, action, payload);
+  const result = await supervisorAction(project.id, action);
   const state = await probeProject(project.id);
   return {
     ok: result.ok,

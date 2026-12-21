@@ -149,14 +149,12 @@ function prepareFixtures() {
     try { fs.utimesSync(path.join(RESOURCES, rel.replace(/\//g, path.sep)), t, t); } catch { /* ignore */ }
   });
   fs.writeFileSync(path.join(TEMP, 'keepalive.cmd'), '@echo off\r\ntitle lrc-agent-e2e-service\r\nping -n 180 127.0.0.1 >nul\r\n');
-  const builtins = {};
-  for (const id of ['comfy-img', 'comfy-h3', 'ace', 'voxcpm', 'sa3', 'tango', 'llama', 'docker', 'n8n']) builtins[id] = { hidden: true };
   fs.writeFileSync(path.join(USER_DATA, 'project-config.json'), JSON.stringify({
-    version: 1,
-    builtins,
+    version: 2,
     custom: [{
       id: PROJECT_ID,
-      name: 'Agent 测试项目',
+      shortName: 'Agent 测试项目',
+      name: 'E2E 脚本',
       script: path.join(TEMP, 'keepalive.cmd'),
       launchPath: RESOURCES,
       resourceDir: RESOURCES,
@@ -237,6 +235,12 @@ async function main() {
 
     const projects = await runCli(['projects', '--visible', '--json']);
     record('CLI projects 返回隔离测试项目及资源根', projects.code === 0 && projects.json?.projects?.length === 1 && projects.json.projects[0].id === PROJECT_ID && projects.json.projects[0].resourceDir === RESOURCES && projects.json.projects[0].running === false, { code: projects.code, json: projects.json, stderr: projects.stderr });
+    record('CLI projects 同时返回简称 name 与项目名 projectName', projects.json?.projects?.[0]?.name === 'Agent 测试项目' && projects.json?.projects?.[0]?.projectName === 'E2E 脚本', { name: projects.json?.projects?.[0]?.name, projectName: projects.json?.projects?.[0]?.projectName });
+    const byProjectName = await runCli(['status', 'E2E 脚本', '--json']);
+    record('CLI 可按项目名（下方小字）解析项目', byProjectName.code === 0 && byProjectName.json?.projectId === PROJECT_ID, { code: byProjectName.code, result: byProjectName.json });
+    const legacyCli = await runCli(['start', PROJECT_ID, '--script', 'legacy.cmd', '--port', '9999', '--model', 'legacy-model', '--json']);
+    const afterLegacyCli = await runCli(['status', PROJECT_ID, '--json']);
+    record('CLI 拒绝旧版 --script / --port / --model 覆盖参数且项目未被启动', legacyCli.code !== 0 && /未知选项 --script/.test(legacyCli.stderr) && afterLegacyCli.json?.running === false, { code: legacyCli.code, stderr: legacyCli.stderr, running: afterLegacyCli.json?.running });
 
     const started = await runCli(['start', PROJECT_ID, '--json']);
     record('CLI start 真实启动测试项目并探测到运行中', started.code === 0 && started.json?.ok === true && started.json?.running === true, { code: started.code, result: started.json, stderr: started.stderr });
@@ -263,6 +267,13 @@ async function main() {
     mcp.notify('notifications/initialized', {});
     const listed = await mcp.request('tools/list', {});
     record('MCP initialize + tools/list 声明 4 个工具', init?.protocolVersion === '2025-06-18' && init?.serverInfo?.name === 'local-resource-console' && listed?.tools?.map((t) => t.name).join(',') === 'list_projects,project_control,search_tags,find_resources', { server: init?.serverInfo, tools: listed?.tools?.map((t) => t.name) });
+    const controlSchema = listed?.tools?.find((t) => t.name === 'project_control')?.inputSchema;
+    record('MCP project_control 是通用 schema：只有 project + action，无 script/port/model', !!controlSchema && controlSchema.additionalProperties === false && Object.keys(controlSchema.properties || {}).join(',') === 'project,action', controlSchema);
+    const legacyMcp = await mcp.callTool('project_control', { project: PROJECT_ID, action: 'status', script: 'legacy.cmd', port: '9999', model: 'legacy-model' });
+    record('MCP project_control 拒绝旧版 script/port/model 参数', legacyMcp.isError === true && /不接受参数：script、port、model/.test(String(legacyMcp.payload)), { isError: legacyMcp.isError, payload: legacyMcp.payload });
+    const rawLegacy = await rawRequest('/v1/project-control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId: PROJECT_ID, action: 'status', script: 'legacy.cmd', port: '9999', model: 'legacy-model' }) });
+    const rawLegacyBody = await rawLegacy.json();
+    record('本地桥 project-control 拒绝旧项目专用字段', rawLegacy.status === 400 && rawLegacyBody.error === 'UNSUPPORTED_FIELDS', { status: rawLegacy.status, body: rawLegacyBody });
     const mcpProjects = await mcp.callTool('list_projects', { include_hidden: false });
     record('MCP list_projects 返回测试项目', !mcpProjects.isError && mcpProjects.payload?.projects?.length === 1 && mcpProjects.payload.projects[0].id === PROJECT_ID, { isError: mcpProjects.isError, payload: mcpProjects.payload });
     const mcpTags = await mcp.callTool('search_tags', { query: '风景', limit: 5 });

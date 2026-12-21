@@ -3,13 +3,10 @@ import * as path from 'path';
 import { Readable } from 'stream';
 import { app, nativeImage, shell } from 'electron';
 import {
-  BUILTIN_PROJECT_IDS,
   addCustomProject,
   deleteCustomProject,
   findCustomProject,
-  getBuiltinMetas,
   listCustomProjects,
-  updateBuiltinMeta,
   updateCustomProject,
 } from './project-config.cjs';
 
@@ -46,43 +43,9 @@ export interface CustomResource {
 }
 
 let customResourcesCache: CustomResource[] | null = null;
-let pathOverridesCache: Record<string, string> | null = null;
 
 function customResourcesFile(): string {
   return path.join(app.getPath('userData'), 'custom-resources.json');
-}
-
-function pathOverridesFile(): string {
-  return path.join(app.getPath('userData'), 'project-path-overrides.json');
-}
-
-function readPathOverrides(): Record<string, string> {
-  if (pathOverridesCache) return pathOverridesCache;
-  const out: Record<string, string> = {};
-  try {
-    const raw = fs.readFileSync(pathOverridesFile(), 'utf8');
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-        if (typeof k === 'string' && k && typeof v === 'string' && v.trim()) out[k] = v.trim();
-      }
-    }
-  } catch {
-    /* 文件不存在或损坏：无覆盖 */
-  }
-  pathOverridesCache = out;
-  return out;
-}
-
-function persistPathOverrides(map: Record<string, string>): void {
-  pathOverridesCache = map;
-  try {
-    const file = pathOverridesFile();
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(map, null, 2), 'utf8');
-  } catch {
-    /* 持久化失败不阻塞当前会话 */
-  }
 }
 
 function readCustomResources(): CustomResource[] {
@@ -180,9 +143,6 @@ function rootForProject(pid: string): string {
   if (custom) return custom.path;
   const customProject = findCustomProject(pid);
   if (customProject) return customProject.resourceDir;
-  const overrides = readPathOverrides();
-  if (Object.prototype.hasOwnProperty.call(overrides, pid)) return overrides[pid];
-  if (Object.prototype.hasOwnProperty.call(OUTPUT_ROOTS, pid)) return OUTPUT_ROOTS[pid] || '';
   return '';
 }
 
@@ -204,15 +164,7 @@ export function setProjectPath(
     }
     return { ok: true, projectId: pid, path: clean };
   }
-  if (!Object.prototype.hasOwnProperty.call(OUTPUT_ROOTS, pid)) {
-    return { ok: false, message: '未知项目' };
-  }
-  const overrides = { ...readPathOverrides() };
-  const defPath = normalizeCustomPath(OUTPUT_ROOTS[pid]);
-  if (defPath && defPath.toLowerCase() === clean.toLowerCase()) delete overrides[pid];
-  else overrides[pid] = clean;
-  persistPathOverrides(overrides);
-  return { ok: true, projectId: pid, path: clean };
+  return { ok: false, message: '未知项目' };
 }
 
 function isCustomProject(pid: string): boolean {
@@ -275,33 +227,12 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 
 /**
- * 项目 → 默认输出根目录。
- * 通用发布版不内置任何机器相关路径：全部留空，由用户在「项目设置」中填写，
- * 实际取值统一走 rootForProject()（自定义资源 / 自定义项目 / 路径覆盖）。
- */
-export const OUTPUT_ROOTS: Record<string, string> = {
-  'comfy-img': '',
-  'comfy-h3': '',
-  sa3: '',
-  ace: '',
-  voxcpm: '',
-  tango: '',
-  llama: '',
-  docker: '',
-  n8n: '',
-};
-
-/**
  * 返回当前所有已配置且非空的资源根目录（id → 绝对路径）。
- * 覆盖内置项目的路径覆盖、自定义项目的 resourceDir、自定义资源的 path；
+ * 只包含用户自己添加的项目的 resourceDir 与自定义资源的 path；
  * 未配置的项目不会出现在结果中。供嵌入索引等模块按需取用。
  */
 export function getEmbedRoots(): Record<string, string> {
   const roots: Record<string, string> = {};
-  for (const pid of Object.keys(OUTPUT_ROOTS)) {
-    const r = rootForProject(pid);
-    if (r) roots[pid] = r;
-  }
   for (const r of readCustomResources()) {
     if (r.path) roots[r.id] = r.path;
   }
@@ -345,45 +276,71 @@ export function buildMediaUrl(absPath: string): string {
   return `lrc-media://local/?p=${encodeURIComponent(absPath)}`;
 }
 
-function listDirectFolders(root: string): AssetFolder[] {
+/**
+ * 轻量异步并发池：目录扫描改用 fs.promises，避免大目录的同步 stat 阻塞 Electron 主进程
+ * （窗口交互、本地桥、自定义协议等共用主线程事件循环）。
+ */
+async function mapLimit<T>(items: T[], limit: number, worker: (item: T) => Promise<void>): Promise<void> {
+  if (items.length === 0) return;
+  let next = 0;
+  const run = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      await worker(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => run()));
+}
+
+const SCAN_CONCURRENCY = 24;
+
+async function listDirectFolders(root: string): Promise<AssetFolder[]> {
   const out: Array<AssetFolder & { _ms: number }> = [];
   let entries: fs.Dirent[];
   try {
-    entries = fs.readdirSync(root, { withFileTypes: true });
+    entries = await fs.promises.readdir(root, { withFileTypes: true });
   } catch {
     return [];
   }
-  for (const de of entries) {
-    if (isIgnoredName(de.name)) continue;
+  // 目录项仍需 stat 取修改时间；只对目录/符号链接发起 stat，跳过普通文件。
+  const candidates = entries.filter((de) => !isIgnoredName(de.name) && (de.isDirectory() || de.isSymbolicLink()));
+  await mapLimit(candidates, SCAN_CONCURRENCY, async (de) => {
     const full = path.join(root, de.name);
     try {
-      const st = fs.statSync(full);
-      if (!st.isDirectory()) continue;
+      const st = await fs.promises.stat(full);
+      if (!st.isDirectory()) return;
       out.push({ name: de.name, path: full, mtime: formatMtime(st.mtimeMs), _ms: st.mtimeMs });
     } catch {
       /* skip unreadable entry */
     }
-  }
-  out.sort((a, b) => b._ms - a._ms);
+  });
+  out.sort((a, b) => b._ms - a._ms || a.name.localeCompare(b.name, 'zh-Hans-CN'));
   return out.map(({ name, path: p, mtime }) => ({ name, path: p, mtime }));
 }
 
-function listDirectMediaFiles(dir: string): MediaFile[] {
+async function listDirectMediaFiles(dir: string): Promise<MediaFile[]> {
   const out: Array<MediaFile & { _ms: number }> = [];
   let entries: fs.Dirent[];
   try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
   } catch {
     return [];
   }
+  // 先用 dirent 类型与扩展名过滤，避免对目录、无关文件做无用的 stat。
+  const candidates: Array<{ de: fs.Dirent; kind: MediaKind }> = [];
   for (const de of entries) {
     if (isIgnoredName(de.name)) continue;
+    if (!de.isFile() && !de.isSymbolicLink()) continue;
     const kind = mediaKindFromName(de.name);
     if (kind === 'other') continue;
+    candidates.push({ de, kind });
+  }
+  await mapLimit(candidates, SCAN_CONCURRENCY, async ({ de, kind }) => {
     const full = path.join(dir, de.name);
     try {
-      const st = fs.statSync(full);
-      if (!st.isFile()) continue;
+      const st = await fs.promises.stat(full);
+      if (!st.isFile()) return;
       out.push({
         name: de.name,
         path: full,
@@ -396,35 +353,38 @@ function listDirectMediaFiles(dir: string): MediaFile[] {
     } catch {
       /* skip unreadable entry */
     }
-  }
-  out.sort((a, b) => b._ms - a._ms);
+  });
+  out.sort((a, b) => b._ms - a._ms || a.name.localeCompare(b.name, 'zh-Hans-CN'));
   return out.map(({ name, path: p, url, kind, size, mtime }) => ({ name, path: p, url, kind, size, mtime }));
 }
 
-export function listProjectAssets(projectId: string): ProjectAssets {
+export async function listProjectAssets(projectId: string): Promise<ProjectAssets> {
   const pid = String(projectId ?? '');
   const custom = isCustomProject(pid);
+  if (!custom) {
+    return { projectId: pid, root: '', exists: false, folders: [], files: [], message: '未知项目' };
+  }
   const root = rootForProject(pid);
   if (!root) {
-    return { projectId: pid, root: '', exists: false, folders: [], files: [], message: custom ? '请输入本机路径以映射文件夹与资源' : '该项目暂无媒体输出目录' };
+    return { projectId: pid, root: '', exists: false, folders: [], files: [], message: '请输入本机路径以映射文件夹与资源' };
   }
-  let isDir = false;
   try {
-    isDir = fs.statSync(root).isDirectory();
+    const stat = await fs.promises.stat(root);
+    if (!stat.isDirectory()) {
+      return { projectId: pid, root, exists: false, folders: [], files: [], message: `路径不存在或无法访问：${root}` };
+    }
   } catch {
-    isDir = false;
-  }
-  if (!isDir) {
-    const overridden = Object.prototype.hasOwnProperty.call(readPathOverrides(), pid);
-    return { projectId: pid, root, exists: false, folders: [], files: [], message: custom || overridden ? `路径不存在或无法访问：${root}` : '输出目录不存在或无法访问' };
+    return { projectId: pid, root, exists: false, folders: [], files: [], message: `路径不存在或无法访问：${root}` };
   }
   try {
+    // 文件夹列表与根目录媒体并行扫描；单次扫描内部由 mapLimit 限制并发。
+    const [folders, files] = await Promise.all([listDirectFolders(root), listDirectMediaFiles(root)]);
     return {
       projectId: pid,
       root,
       exists: true,
-      folders: listDirectFolders(root),
-      files: listDirectMediaFiles(root),
+      folders,
+      files,
     };
   } catch (err) {
     return {
@@ -443,7 +403,7 @@ function isPathInside(child: string, root: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-export function listFolderAssets(projectId: string, folderPath: string): MediaFile[] {
+export async function listFolderAssets(projectId: string, folderPath: string): Promise<MediaFile[]> {
   const pid = String(projectId ?? '');
   const root = rootForProject(pid);
   if (!root || typeof folderPath !== 'string' || !folderPath) return [];
@@ -451,9 +411,9 @@ export function listFolderAssets(projectId: string, folderPath: string): MediaFi
     const absRoot = path.resolve(root);
     const abs = path.resolve(folderPath);
     if (!isPathInside(abs, absRoot)) return [];
-    const st = fs.statSync(abs);
+    const st = await fs.promises.stat(abs);
     if (!st.isDirectory()) return [];
-    return listDirectMediaFiles(abs);
+    return await listDirectMediaFiles(abs);
   } catch {
     return [];
   }
@@ -578,12 +538,14 @@ export async function handleMediaRequest(request: Request, allowedRoots: string[
 }
 
 /* ============================================================
- * 可插拔左栏项目设置（内置项目名称/启动路径/隐藏 + 自定义项目）
+ * 可插拔左栏项目设置（所有项目都由用户自行添加，无内置项目）
  * ============================================================ */
 
 export interface ProjectConfigViewEntry {
   id: string;
-  builtin: boolean;
+  /** 简称：左栏条目的上方大字 */
+  shortName: string;
+  /** 项目名：左栏条目的下方小字 */
   name: string;
   launchPath: string;
   script: string;
@@ -592,57 +554,24 @@ export interface ProjectConfigViewEntry {
 }
 
 export interface ProjectConfigView {
-  builtins: ProjectConfigViewEntry[];
   custom: ProjectConfigViewEntry[];
 }
 
 export function getProjectConfigView(): ProjectConfigView {
-  const metas = getBuiltinMetas();
-  const builtins: ProjectConfigViewEntry[] = BUILTIN_PROJECT_IDS.map((id) => {
-    const m = metas[id];
-    const root = rootForProject(id);
-    return {
-      id,
-      builtin: true,
-      name: m.name,
-      launchPath: m.launchPath,
-      script: m.script,
-      resourceDir: root || OUTPUT_ROOTS[id] || '',
-      hidden: m.hidden,
-    };
-  });
   const custom: ProjectConfigViewEntry[] = listCustomProjects().map((c) => ({
     id: c.id,
-    builtin: false,
+    shortName: c.shortName,
     name: c.name,
     launchPath: c.launchPath,
     script: c.script,
     resourceDir: c.resourceDir,
     hidden: c.hidden,
   }));
-  return { builtins, custom };
-}
-
-export function saveBuiltinProjectSettings(
-  id: unknown,
-  patch: { name?: unknown; launchPath?: unknown; script?: unknown; resourceDir?: unknown; hidden?: unknown },
-): { ok: boolean; message?: string; config?: ProjectConfigView } {
-  const pid = typeof id === 'string' ? id : '';
-  if (!BUILTIN_PROJECT_IDS.includes(pid)) return { ok: false, message: '未知内置项目' };
-  const metaRes = updateBuiltinMeta(pid, patch);
-  if (!metaRes.ok) return { ok: false, message: metaRes.message };
-  if (patch && Object.prototype.hasOwnProperty.call(patch, 'resourceDir')) {
-    const clean = normalizeCustomPath(patch.resourceDir);
-    const overrides = { ...readPathOverrides() };
-    const defPath = normalizeCustomPath(OUTPUT_ROOTS[pid]);
-    if (!clean || (defPath && clean.toLowerCase() === defPath.toLowerCase())) delete overrides[pid];
-    else overrides[pid] = clean;
-    persistPathOverrides(overrides);
-  }
-  return { ok: true, message: '已保存项目设置', config: getProjectConfigView() };
+  return { custom };
 }
 
 export function addProjectSettings(payload: {
+  shortName?: unknown;
   name?: unknown;
   script?: unknown;
   launchPath?: unknown;
@@ -656,7 +585,7 @@ export function addProjectSettings(payload: {
 
 export function updateProjectSettings(
   id: unknown,
-  patch: { name?: unknown; script?: unknown; launchPath?: unknown; resourceDir?: unknown; hidden?: unknown },
+  patch: { shortName?: unknown; name?: unknown; script?: unknown; launchPath?: unknown; resourceDir?: unknown; hidden?: unknown },
 ): { ok: boolean; message?: string; project?: unknown; config?: ProjectConfigView } {
   const res = updateCustomProject(id, patch);
   if (!res.ok) return { ok: false, message: res.message };

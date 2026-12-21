@@ -179,7 +179,7 @@ async function bridgeRequest(method, route, body, client, timeoutMs = 30000) {
 const TOOLS = [
   {
     name: 'list_projects',
-    description: '列出本机资源管理器中的项目（含项目 id、名称、启动脚本/路径、资源根目录、是否运行中）。先调用它拿到可用 project 值。',
+    description: '列出本机资源管理器中的项目（含项目 id、简称 name、项目名 projectName、启动脚本/路径、资源根目录、是否运行中）。只返回用户在应用里添加的项目；先调用它拿到可用 project 值。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -190,15 +190,12 @@ const TOOLS = [
   },
   {
     name: 'project_control',
-    description: '查看或运行本机项目：status 只探测状态；start 按「项目设置」里配置的启动脚本启动；stop 停止本应用启动的进程。project 可传项目 id 或显示名。',
+    description: '查看或运行用户添加的任意项目：status 只探测状态；start 按「项目设置」里配置的启动脚本/路径启动；stop 停止本应用启动的进程。project 可传项目 id、简称或项目名。不接受命令行覆盖脚本/端口/模型。',
     inputSchema: {
       type: 'object',
       properties: {
-        project: { type: 'string', description: '项目 id 或显示名，例如 comfy-img 或 生图' },
+        project: { type: 'string', description: '项目 id、简称或项目名（均为用户在项目设置里填写的内容）' },
         action: { type: 'string', enum: ['status', 'start', 'stop'], description: '要执行的动作' },
-        script: { type: 'string', description: '保留参数（兼容旧客户端）；启停入口以「项目设置」中配置的启动脚本为准' },
-        port: { type: 'string', description: '保留参数（兼容旧客户端），当前版本不参与启停' },
-        model: { type: 'string', description: '保留参数（兼容旧客户端），当前版本不参与启停' },
       },
       required: ['project', 'action'],
       additionalProperties: false,
@@ -242,14 +239,13 @@ async function callMcpTool(name, args = {}) {
     return bridgeRequest('GET', `/v1/projects?includeHidden=${include}`, undefined, 'mcp', 60000);
   }
   if (name === 'project_control') {
+    const unexpected = Object.keys(args).filter((key) => key !== 'project' && key !== 'action');
+    if (unexpected.length) throw new Error(`project_control 不接受参数：${unexpected.join('、')}；启停入口只取「项目设置」里保存的启动脚本与路径`);
     if (!args.project) throw new Error('缺少 project 参数');
     if (!['status', 'start', 'stop'].includes(args.action)) throw new Error('action 只支持 status / start / stop');
     return bridgeRequest('POST', '/v1/project-control', {
       projectId: String(args.project),
       action: args.action,
-      ...(typeof args.script === 'string' && args.script ? { script: args.script } : {}),
-      ...(typeof args.port === 'string' && args.port ? { port: args.port } : {}),
-      ...(typeof args.model === 'string' && args.model ? { model: args.model } : {}),
     }, 'mcp', 180000);
   }
   if (name === 'search_tags') {
@@ -335,8 +331,9 @@ function runMcp() {
  * CLI
  * ============================================================ */
 
-const BOOLEAN_FLAGS = new Set(['json', 'any', 'visible', 'hidden', 'help']);
+const BOOLEAN_FLAGS = new Set(['json', 'any', 'visible', 'help']);
 const MULTI_FLAGS = new Set(['tag']);
+const VALUE_FLAGS = new Set(['project', 'limit', 'offset', 'query', 'kind']);
 
 function parseCli(tokens) {
   const opts = { _: [] };
@@ -347,6 +344,7 @@ function parseCli(tokens) {
     const eq = token.indexOf('=');
     const key = (eq >= 0 ? token.slice(2, eq) : token.slice(2)).replace(/-/g, '_');
     if (BOOLEAN_FLAGS.has(key)) { opts[key] = true; continue; }
+    if (!MULTI_FLAGS.has(key) && !VALUE_FLAGS.has(key)) throw new Error(`未知选项 --${key}。运行 node lrc-agent.mjs help 查看用法。`);
     let value;
     if (eq >= 0) value = token.slice(eq + 1);
     else {
@@ -372,7 +370,8 @@ function printHumanProjects(result) {
     const flags = [p.running ? '运行中' : '未运行'];
     if (p.hidden) flags.push('已隐藏');
     if (p.source === 'custom-resource') flags.push('自定义资源');
-    console.log(`${p.running ? '●' : '○'} ${p.name}  [${p.id}]  ${flags.join(' · ')}`);
+    const title = p.projectName && p.projectName !== p.name ? `${p.name} · ${p.projectName}` : p.name;
+    console.log(`${p.running ? '●' : '○'} ${title}  [${p.id}]  ${flags.join(' · ')}`);
     if (p.resourceDir) console.log(`    资源：${p.resourceDir}${p.resourceRootExists ? '' : '  (未找到)'}`);
     if (p.script) console.log(`    脚本：${p.script}`);
     else if (p.launchPath) console.log(`    启动：${p.launchPath}`);
@@ -416,7 +415,9 @@ const HELP = `本机资源管理器 · Agent CLI（与 MCP 共用同一工具桥
   health [--json]                               查看本地桥是否在线
   help                                          显示本帮助
 
-项目可传 id 或显示名（如 comfy-img / 生图）。省略 --project 的标签搜索覆盖所有未隐藏项目。
+项目可传 id、简称或项目名。省略 --project 的标签搜索覆盖所有未隐藏项目。
+项目列表只含用户在应用「项目设置」里添加的项目；启停只使用已保存的启动脚本与路径，
+不接受从命令行或 MCP 临时指定脚本、端口或模型。
 MCP 工具：list_projects · project_control · search_tags · find_resources。
 若应用未启动，首次调用会尝试自动启动其后台服务（--agent-service）。
 `;
@@ -451,9 +452,6 @@ async function runCli(argv) {
     const body = {
       projectId: project,
       action: command === 'status' ? 'status' : command,
-      ...(typeof opts.script === 'string' && opts.script ? { script: opts.script } : {}),
-      ...(typeof opts.port === 'string' && opts.port ? { port: opts.port } : {}),
-      ...(typeof opts.model === 'string' && opts.model ? { model: opts.model } : {}),
     };
     const result = await bridgeRequest('POST', '/v1/project-control', body, 'cli', 180000);
     if (opts.json) console.log(JSON.stringify(result, null, 2));

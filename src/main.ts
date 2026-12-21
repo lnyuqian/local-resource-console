@@ -1,52 +1,10 @@
 import './style.css';
-import demoWorkflowsRaw from './data/demo-workflows.json';
 
 /* ============================================================
  * 类型与数据
  * ============================================================ */
 
-export interface WorkflowEntry {
-  file: string;
-  format: string;
-  nodeCount: number;
-  tags: string[];
-  evidence: Record<string, string[]>;
-  size: number;
-  mtime: string;
-}
-
-export interface WorkflowData {
-  total: number;
-  tagCounts: Record<string, number>;
-  workflows: WorkflowEntry[];
-}
-
-interface DemoWorkflowBundle {
-  image: WorkflowData;
-  video: WorkflowData;
-  automation: WorkflowData;
-}
-
-/* 仓库只自带合成示例工作流；真实工作流由本机目录在运行时扫描。 */
-const demoWorkflowBundle = demoWorkflowsRaw as unknown as DemoWorkflowBundle;
-
-function demoWorkflowsFor(pid: ProjectId): WorkflowEntry[] {
-  if (pid === 'comfy-img') return demoWorkflowBundle.image.workflows;
-  if (pid === 'comfy-h3') return demoWorkflowBundle.video.workflows;
-  if (pid === 'n8n') return demoWorkflowBundle.automation.workflows;
-  return [];
-}
-
-function freshDemoWorkflows(pid: ProjectId): WorkflowEntry[] {
-  return demoWorkflowsFor(pid).map((w) => ({
-    ...w,
-    tags: w.tags.slice(),
-    evidence: Object.fromEntries(Object.entries(w.evidence).map(([key, list]) => [key, list.slice()])),
-  }));
-}
-
-type ProjectId = 'comfy-img' | 'comfy-h3' | 'ace' | 'voxcpm' | 'sa3' | 'tango' | 'llama' | 'docker' | 'n8n';
-type ProjectKind = 'workflows' | 'presets' | 'llama' | 'docker' | 'custom';
+type ProjectId = string;
 
 interface CustomResource {
   id: string;
@@ -65,237 +23,22 @@ interface PillDef {
   cls: 'run' | 'off' | 'warn';
 }
 
-interface PresetDef {
-  title: string;
-  prompt: string;
-}
-
-interface LlamaScriptDef {
-  model: string;
-  script: string;
-  port: string;
-  conflict?: boolean;
-}
-
-interface ComposeItemDef {
-  name: string;
-  path: string;
-}
-
+/**
+ * 应用不再内置任何项目：所有项目都是用户在「项目设置」里自行添加的，
+ * 每个项目用两个名称显示：简称（左栏上方大字）+ 项目名（左栏下方小字）。
+ */
 interface ProjectDef {
   id: ProjectId;
+  /** 简称：左栏条目上方的大字，如「音效」 */
   label: string;
+  /** 项目名：左栏条目下方的小字，如「SFX」 */
   sub: string;
-  subTitle?: string;
   title: string;
   path: string;
-  kind: ProjectKind;
+  kind: 'custom';
   railOn: boolean;
   pill: PillDef;
-  workflows?: WorkflowEntry[];
-  presets?: PresetDef[];
 }
-
-interface CardDef {
-  kind: 'image' | 'video' | 'audio';
-  file: string;
-  img?: string;
-  alt?: string;
-  tags: string[];
-  conf: string;
-  fav: boolean;
-  kindLabel?: string;
-  duration?: string;
-  waves?: number[];
-}
-
-const TAG_ORDER = [
-  '文生图',
-  '图生图',
-  '编辑工作流',
-  '放大工作流',
-  '姿态/控制',
-  '视频工作流',
-  '音频工作流',
-  '未分类',
-];
-
-function isIndexFile(name: string): boolean {
-  return /(^|[/\\])\.index/i.test(name) || /\.index\.json$/i.test(name);
-}
-
-function sortWorkflows(list: WorkflowEntry[]): WorkflowEntry[] {
-  return list
-    .filter((w) => !isIndexFile(w.file))
-    .slice()
-    .sort((a, b) => b.mtime.localeCompare(a.mtime));
-}
-
-const PRESETS: Record<'ace' | 'voxcpm' | 'sa3' | 'tango', PresetDef[]> = {
-  ace: [
-    { title: '国风电子 · 120 BPM', prompt: 'Chinese guofeng electronic, guzheng plucks, 120 BPM, female vocal, bright mix' },
-    { title: '8-bit 冒险 BGM · 轻快', prompt: '8-bit chiptune adventure loop, square lead, upbeat 140 BPM, 30s' },
-    { title: 'Lo-fi 学习伴奏 · 慢速', prompt: 'lofi hip hop, warm rhodes chords, vinyl crackle, 78 BPM, no vocals' },
-    { title: '史诗管弦 · 电影预告', prompt: 'epic cinematic orchestral trailer, taiko hits, brass swell, riser' },
-    { title: '赛博朋克夜店 · 强节拍', prompt: 'cyberpunk synthwave, gritty bass, four-on-the-floor 126 BPM' },
-    { title: '治愈钢琴 · 极简', prompt: 'solo piano, gentle arpeggio, soft room reverb, 70 BPM, calm' },
-    { title: '人声吟唱 · 空灵', prompt: 'ethereal female vocalise, pad drone, wide stereo, slow build' },
-    { title: '节日锣鼓 · 喜庆', prompt: 'festival Chinese drums, gongs, bright and festive, 108 BPM' },
-  ],
-  voxcpm: [
-    { title: '温柔女声旁白', prompt: 'Gentle young female voice, warm tone, slow pacing, clear Mandarin narration' },
-    { title: '磁性男声广告', prompt: 'Deep magnetic male voice, confident commercial tone, crisp articulation' },
-    { title: '活泼少女短视频', prompt: 'Bright playful young girl voice, energetic pace, upbeat short-video narration' },
-    { title: '沉稳播音腔', prompt: 'Calm news-anchor male voice, authoritative broadcast style, steady rhythm' },
-    { title: '童声讲故事', prompt: 'Cute child voice, storytelling tone, lively and expressive' },
-    { title: '睡前电台轻声', prompt: 'Soft late-night radio host voice, intimate whisper-like delivery, slow tempo' },
-  ],
-  sa3: [
-    { title: '转场 whoosh', prompt: 'Cinematic transition whoosh, fast air sweep, stereo, 1.5s' },
-    { title: '按钮点击', prompt: 'Crisp UI button click, short tactile tick, clean transient, 80ms' },
-    { title: '成功提示音', prompt: 'Bright success chime, ascending two-note synth bell, 600ms' },
-    { title: '环境雨声', prompt: 'Steady rain ambience, soft droplets on window, loopable, 30s' },
-    { title: '键盘敲击', prompt: 'Mechanical keyboard typing, rapid clicks, close mic, 2s' },
-    { title: '相机快门', prompt: 'DSLR camera shutter click, mechanical mirror slap, 200ms' },
-  ],
-  tango: [
-    { title: '金属撞击', prompt: 'Heavy metallic impact, hammer on steel, short resonant decay' },
-    { title: '玻璃碎裂', prompt: 'Glass shattering, bright high-frequency shards, sharp burst' },
-    { title: '脚步木地板', prompt: 'Footsteps on wooden floor, 4 steps, close mic, dry' },
-    { title: '夜晚风声', prompt: 'Night wind blowing through trees, soft howl, continuous ambience' },
-    { title: '爆炸冲击', prompt: 'Cinematic explosion boom, deep sub bass, debris tail' },
-    { title: '科幻传送', prompt: 'Sci-fi teleport shimmer, rising synth sweep, digital sparkle' },
-  ],
-};
-
-/* 具体模型与 Compose 服务由使用者在「项目设置」里自行配置；开源版本不内置启动清单。 */
-const LLAMA_SCRIPTS: LlamaScriptDef[] = [];
-const COMPOSE_ITEMS: ComposeItemDef[] = [];
-
-const PROJECTS: Record<ProjectId, ProjectDef> = {
-  'comfy-img': {
-    id: 'comfy-img',
-    label: '生图',
-    sub: 'comfyui',
-    title: 'ComfyUI 生图',
-    path: '',
-    kind: 'workflows',
-    railOn: false,
-    pill: { text: '静默', cls: 'off' },
-    workflows: sortWorkflows(demoWorkflowBundle.image.workflows),
-  },
-  'comfy-h3': {
-    id: 'comfy-h3',
-    label: '视频',
-    sub: 'comfyui',
-    title: 'ComfyUI 视频',
-    path: '',
-    kind: 'workflows',
-    railOn: false,
-    pill: { text: '静默', cls: 'off' },
-    workflows: sortWorkflows(demoWorkflowBundle.video.workflows),
-  },
-  ace: {
-    id: 'ace',
-    label: '音乐',
-    sub: 'ACE',
-    title: 'ACE 音乐',
-    path: '',
-    kind: 'presets',
-    railOn: false,
-    pill: { text: '静默', cls: 'off' },
-    presets: PRESETS.ace,
-  },
-  voxcpm: {
-    id: 'voxcpm',
-    label: '音色',
-    sub: 'voxcpm',
-    title: '音色合成',
-    path: '',
-    kind: 'presets',
-    railOn: false,
-    pill: { text: '静默', cls: 'off' },
-    presets: PRESETS.voxcpm,
-  },
-  sa3: {
-    id: 'sa3',
-    label: 'BGM',
-    sub: 'SA-3',
-    title: 'BGM 生成',
-    path: '',
-    kind: 'presets',
-    railOn: false,
-    pill: { text: '静默', cls: 'off' },
-    presets: PRESETS.sa3,
-  },
-  tango: {
-    id: 'tango',
-    label: '音效',
-    sub: 'SFX',
-    title: '音效生成',
-    path: '',
-    kind: 'presets',
-    railOn: false,
-    pill: { text: '静默', cls: 'off' },
-    presets: PRESETS.tango,
-  },
-  llama: {
-    id: 'llama',
-    label: '模型',
-    sub: 'llama',
-    subTitle: 'llama.cpp',
-    title: 'llama.cpp 模型服务',
-    path: '',
-    kind: 'llama',
-    railOn: false,
-    pill: { text: '静默', cls: 'off' },
-  },
-  docker: {
-    id: 'docker',
-    label: 'Docker',
-    sub: '引擎',
-    title: 'Docker Desktop',
-    path: '',
-    kind: 'docker',
-    railOn: false,
-    pill: { text: '静默', cls: 'off' },
-  },
-  n8n: {
-    id: 'n8n',
-    label: 'N8N',
-    sub: '自动化',
-    title: 'N8N 自动化',
-    path: '',
-    kind: 'workflows',
-    railOn: false,
-    pill: { text: '静默', cls: 'off' },
-    workflows: sortWorkflows(demoWorkflowBundle.automation.workflows),
-  },
-};
-
-const PROJECT_ORDER: ProjectId[] = [
-  'comfy-img',
-  'comfy-h3',
-  'ace',
-  'voxcpm',
-  'sa3',
-  'tango',
-  'llama',
-  'docker',
-  'n8n',
-];
-
-const BUILTIN_DEFAULTS: Record<ProjectId, { label: string; title: string; path: string; resourceDir: string }> = {
-  'comfy-img': { label: '生图', title: 'ComfyUI 生图', path: '', resourceDir: '' },
-  'comfy-h3': { label: '视频', title: 'ComfyUI 视频', path: '', resourceDir: '' },
-  ace: { label: '音乐', title: 'ACE 音乐', path: '', resourceDir: '' },
-  voxcpm: { label: '音色', title: '音色合成', path: '', resourceDir: '' },
-  sa3: { label: 'BGM', title: 'BGM 生成', path: '', resourceDir: '' },
-  tango: { label: '音效', title: '音效生成', path: '', resourceDir: '' },
-  llama: { label: '模型', title: 'llama.cpp 模型服务', path: '', resourceDir: '' },
-  docker: { label: 'Docker', title: 'Docker Desktop', path: '', resourceDir: '' },
-  n8n: { label: 'N8N', title: 'N8N 自动化', path: '', resourceDir: '' },
-};
 
 const customProjectDefs = new Map<string, ProjectDef>();
 
@@ -331,16 +74,7 @@ function lsSet(key: string, value: string): void {
   }
 }
 
-function orderTags(tags: string[]): string[] {
-  const rank = new Map<string, number>(TAG_ORDER.map((t, i) => [t, i]));
-  return tags.slice().sort((a, b) => (rank.get(a) ?? 1000) - (rank.get(b) ?? 1000));
-}
 
-function formatMtime(mtime: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(mtime || '');
-  if (!m) return mtime || '';
-  return `${m[2]}-${m[3]} ${m[4]}:${m[5]}`;
-}
 
 /* ============================================================
  * 全局状态
@@ -368,65 +102,6 @@ interface ProjectAssets {
   folders: AssetFolder[];
   files: MediaFile[];
   message?: string;
-  /** true = 未连接本机资源目录时展示的合成示例，不是真实文件 */
-  demo?: boolean;
-}
-
-interface DemoAssetSeed {
-  name: string;
-  size: number;
-  ageDays: number;
-  kind: 'image' | 'file';
-}
-
-/* 以下是仓库自带的合成示例（全新 SVG 占位图 / 示例 JSON 名称），与本机私有素材无关。 */
-const DEMO_UNCONFIGURED_MESSAGE = '示例内容 · 尚未配置本机资源目录';
-const DEMO_ASSET_SEEDS: Partial<Record<ProjectId, DemoAssetSeed[]>> = {
-  'comfy-img': [
-    { name: 'sample-aurora.svg', size: 24576, ageDays: 0, kind: 'image' },
-    { name: 'sample-sunset-grid.svg', size: 28672, ageDays: 0, kind: 'image' },
-    { name: 'sample-ocean-waves.svg', size: 26624, ageDays: 1, kind: 'image' },
-    { name: 'sample-night-peaks.svg', size: 22528, ageDays: 2, kind: 'image' },
-    { name: 'sample-pastel-orbs.svg', size: 30720, ageDays: 4, kind: 'image' },
-    { name: 'sample-mono-blocks.svg', size: 20480, ageDays: 6, kind: 'image' },
-  ],
-  'comfy-h3': [
-    { name: 'sample-storyboard-01-arrival.svg', size: 18432, ageDays: 0, kind: 'image' },
-    { name: 'sample-storyboard-02-journey.svg', size: 19456, ageDays: 1, kind: 'image' },
-    { name: 'sample-storyboard-03-conversation.svg', size: 17408, ageDays: 3, kind: 'image' },
-    { name: 'sample-storyboard-04-finale.svg', size: 20480, ageDays: 5, kind: 'image' },
-  ],
-  n8n: [
-    { name: 'sample-automation-daily-report.json', size: 2048, ageDays: 0, kind: 'file' },
-    { name: 'sample-automation-form-to-email.json', size: 1792, ageDays: 1, kind: 'file' },
-    { name: 'sample-automation-webhook-to-sheet.json', size: 2304, ageDays: 2, kind: 'file' },
-  ],
-};
-
-function isDemoFilePath(path: string): boolean {
-  return path.startsWith('demo://');
-}
-
-function buildDemoAssets(pid: string): ProjectAssets | null {
-  const seeds = DEMO_ASSET_SEEDS[pid as ProjectId];
-  if (!seeds || seeds.length === 0) return null;
-  const now = Date.now();
-  return {
-    projectId: pid,
-    root: '',
-    exists: true,
-    demo: true,
-    folders: [],
-    files: seeds.map((seed) => ({
-      name: seed.name,
-      path: `demo://${pid}/${seed.name}`,
-      url: seed.kind === 'image' ? `./demo/${seed.name}` : '',
-      kind: seed.kind,
-      size: seed.size,
-      mtime: now - seed.ageDays * 24 * 60 * 60 * 1000,
-    })),
-    message: DEMO_UNCONFIGURED_MESSAGE,
-  };
 }
 
 interface EmbedStatus {
@@ -465,7 +140,9 @@ interface TagDefs {
 
 interface ProjectConfigEntry {
   id: string;
-  builtin: boolean;
+  /** 简称：左栏上方大字 */
+  shortName: string;
+  /** 项目名：左栏下方小字 */
   name: string;
   launchPath: string;
   script: string;
@@ -474,7 +151,6 @@ interface ProjectConfigEntry {
 }
 
 interface ProjectConfigView {
-  builtins: ProjectConfigEntry[];
   custom: ProjectConfigEntry[];
 }
 
@@ -562,11 +238,13 @@ interface RendererApi {
   getAssetThumbnail?(filePath: string): Promise<{ ok: boolean; dataUrl?: string; message?: string }>;
   openAssetPath?(filePath: string): Promise<{ ok: boolean; message?: string }>;
   probeProject(projectId: string): Promise<ProbeResult>;
-  supervisorAction(projectId: string, action: 'start' | 'stop', payload?: { script?: string; port?: string; model?: string }): Promise<SupervisorResult>;
+  supervisorAction(projectId: string, action: 'start' | 'stop'): Promise<SupervisorResult>;
   embedStatus(): Promise<EmbedStatus>;
   embedStart(): Promise<{ ok: boolean; message?: string }>;
   embedPause(): Promise<{ ok: boolean; message?: string }>;
   embedTags?(projectId: string): Promise<EmbedTagsResult>;
+  getEmbedSettings?(): Promise<{ ok: boolean; settings?: { modelPath: string } }>;
+  saveEmbedSettings?(patch: { modelPath?: string }): Promise<{ ok: boolean; message?: string; settings?: { modelPath: string } }>;
   tagDefs?(): Promise<TagDefs>;
   tagSaveDef?(tag: TagDef, threshold?: number): Promise<TagDefSaveResult>;
   tagDeleteDef?(label: string): Promise<TagDefSaveResult>;
@@ -576,7 +254,6 @@ interface RendererApi {
   updateCustomResource?(id: string, patch: { name?: string; path?: string }): Promise<CustomResourceResult>;
   setProjectPath?(projectId: string, resourcePath: string): Promise<{ ok: boolean; message?: string; projectId?: string; path?: string }>;
   getProjectConfig?(): Promise<ProjectConfigView>;
-  saveBuiltinProject?(id: string, patch: Record<string, unknown>): Promise<ProjectConfigResult>;
   addProject?(payload: Record<string, unknown>): Promise<ProjectConfigResult>;
   updateProject?(id: string, patch: Record<string, unknown>): Promise<ProjectConfigResult>;
   deleteProject?(id: string): Promise<ProjectConfigResult>;
@@ -584,7 +261,6 @@ interface RendererApi {
   agentSaveConfig?(patch: { name?: string; mcpEnabled?: boolean; cliEnabled?: boolean; tagSearchEnabled?: boolean }): Promise<AgentConfigSaveResult>;
   agentSearchTags?(query?: string, limit?: number): Promise<AgentTagSearchResult>;
   startFileDrag?(paths: string[]): Promise<unknown> | void;
-  rescanWorkflows?(projectId: string): Promise<{ file: string; format: string; nodeCount: number; tags: string[]; evidence: Record<string, string[]>; size: number; mtime: string }[]>;
   copyText?(text: string): Promise<boolean>;
   minimizeWindow?(): Promise<void>;
   toggleMaximizeWindow?(): Promise<boolean>;
@@ -595,14 +271,14 @@ function getApi(): Partial<RendererApi> | undefined {
   return (window as unknown as { api?: Partial<RendererApi> }).api;
 }
 
-type WfFilterState = Partial<Record<string, string | null>>;
-
 const state = {
-  project: 'comfy-img' as string,
-  wfProject: 'comfy-img' as string,
+  project: '' as string,
+  wfProject: '' as string,
   customResources: [] as CustomResource[],
-  projectConfig: { builtins: [], custom: [] } as ProjectConfigView,
+  projectConfig: { custom: [] } as ProjectConfigView,
   showProjectSettings: false,
+  projectAddOpen: false,
+  embedModelPath: '',
   settingsTab: 'projects' as 'projects' | 'mcp-cli',
   agentConfig: null as AgentConfigView | null,
   agentSaving: false,
@@ -616,17 +292,11 @@ const state = {
   viewMode: 'zoom' as 'zoom' | 'waterfall',
   col2Collapsed: false,
   col3Collapsed: false,
-  comfyProbe: 'unknown' as 'unknown' | 'running' | 'stopped',
-  wfFilter: {} as WfFilterState,
-  presetSel: {} as Partial<Record<ProjectId, number>>,
-  wfTagCache: new Map<ProjectId, string[]>(),
-  wfTagModalProject: null as ProjectId | null,
   mediaTagSelected: null as string | null,
   timeFilter: null as string | null,
   embedTagsCache: {} as Partial<Record<string, EmbedTagsResult>>,
   search: '',
   page: 0,
-  llamaScript: '',
   selectedFiles: new Set<string>(),
   lastClickedSelectableIndex: -1,
   favorites: new Set<string>(),
@@ -655,8 +325,6 @@ const ICON_REFRESH = '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7
 const ICON_OPEN = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7M9 7h8v8"/></svg>';
 const ICON_FOLDER = '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
 const ICON_STOP = '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
-const ICON_COPY = '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
-const ICON_ARROW = '<svg viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
 const ICON_SEARCH = '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>';
 const ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5l12 7-12 7z"/></svg>';
 const ICON_CLOSE = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
@@ -667,7 +335,8 @@ const ICON_AGENT = '<svg viewBox="0 0 24 24"><path d="M12 3.2l2 5.5 5.5 2-5.5 2-
 const ICON_EDIT = '<svg viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 7.5l3 3"/></svg>';
 const ICON_CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
 const ICON_CHEVRON = '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>';
-const ICON_STAR = '<svg viewBox="0 0 1024 1024" aria-hidden="true" focusable="false"><path fill="currentColor" d="M535.376 838.544c-25.152-13.872-66.096-13.776-91.104 0L267.536 935.84c-50.256 27.696-83.232 2.4-73.632-56.064l33.744-206.064c4.8-29.376-7.92-70.08-28.176-90.72L56.528 436.976c-40.704-41.52-27.84-82.176 28.128-90.72l197.568-30c28.128-4.32 61.2-29.568 73.728-56.112L444.32 72.704c25.152-53.328 66.048-53.136 91.056 0l88.32 187.488c12.624 26.688 45.84 51.84 73.776 56.112l197.568 30.048c56.256 8.544 68.64 49.296 28.176 90.672l-142.992 145.92c-20.352 20.784-32.928 61.584-28.176 90.768l33.744 206.064c9.6 58.656-23.568 83.616-73.632 56.064l-176.784-97.296z"/></svg>';
+const ICON_STAR_PATH = 'M535.376 838.544c-25.152-13.872-66.096-13.776-91.104 0L267.536 935.84c-50.256 27.696-83.232 2.4-73.632-56.064l33.744-206.064c4.8-29.376-7.92-70.08-28.176-90.72L56.528 436.976c-40.704-41.52-27.84-82.176 28.128-90.72l197.568-30c28.128-4.32 61.2-29.568 73.728-56.112L444.32 72.704c25.152-53.328 66.048-53.136 91.056 0l88.32 187.488c12.624 26.688 45.84 51.84 73.776 56.112l197.568 30.048c56.256 8.544 68.64 49.296 28.176 90.672l-142.992 145.92c-20.352 20.784-32.928 61.584-28.176 90.768l33.744 206.064c9.6 58.656-23.568 83.616-73.632 56.064l-176.784-97.296z';
+const ICON_STAR = '<svg viewBox="0 0 1024 1024" aria-hidden="true" focusable="false"><use href="#lrc-ic-star"/></svg>';
 
 /* ============================================================
  * Toast
@@ -698,6 +367,7 @@ function toast(msg: string): void {
 function appTemplate(): string {
   return `
   <div class="app">
+    <svg aria-hidden="true" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden"><symbol id="lrc-ic-star" viewBox="0 0 1024 1024"><path fill="currentColor" d="${ICON_STAR_PATH}"/></symbol></svg>
     <header class="titlebar">
       <div class="menubar">
         <button type="button" data-action="menu" data-menu="文件">文件</button>
@@ -796,11 +466,9 @@ function appTemplate(): string {
     </div>
 
     <footer class="statusbar">
-      <span class="item" id="statusRun">9 个项目 · 0 个运行</span>
+      <span class="item" id="statusRun">0 个项目 · 0 个运行</span>
       <span class="sep"></span>
-      <span class="item">ComfyUI 生图 · <span id="statusComfy">探测中…</span></span>
-      <span class="sep"></span>
-      <span class="item">EmbeddingGemma 2 · <code>索引模型由 LRC_EMBED_MODEL 配置</code> · 768d（文本）</span>
+      <span class="item">EmbeddingGemma 2 · <code>模型路径在「项目设置 → 嵌入模型」中配置</code> · 768d（文本）</span>
       <div class="right">
         <span id="statusSel">5 列 · 0 项 · 已选 0 项</span>
         <span>UTF-8</span>
@@ -818,16 +486,6 @@ function appTemplate(): string {
     <div class="video-name" id="videoName"></div>
     <button class="video-close" id="videoClose" type="button" aria-label="关闭视频">${ICON_CLOSE}</button>
     <div class="video-stage"><video id="videoPlayer" controls playsinline preload="metadata"></video></div>
-  </div>
-
-  <div class="modal-backdrop" id="wfTagModal" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-label="管理工作流标签">
-      <div class="modal-head"><b>管理工作流标签</b><button class="icon-btn" id="wfTagClose" type="button" aria-label="关闭">${ICON_CLOSE}</button></div>
-      <div class="modal-hint">标签来自对工作流 JSON 的节点分析（文生图 / 图生图 / 编辑 / 放大 / 姿态…），可新建或删除；删除后不再用于筛选。</div>
-      <div class="tag-manage-list" id="wfTagManageList"></div>
-      <div class="tm-new"><input class="field" id="wfNewTag" placeholder="新标签名，例如 高清修复"><button class="btn compact primary" id="wfAddTag" type="button">＋ 添加</button></div>
-      <div class="modal-actions"><button class="btn compact" id="wfTagDone" type="button">完成</button></div>
-    </div>
   </div>
 
   <div class="modal-backdrop" id="tagDefModal" hidden>
@@ -875,43 +533,17 @@ function appTemplate(): string {
  * ============================================================ */
 
 function defaultProjectConfigView(): ProjectConfigView {
-  return {
-    builtins: PROJECT_ORDER.map((id) => ({
-      id,
-      builtin: true,
-      name: BUILTIN_DEFAULTS[id].label,
-      launchPath: BUILTIN_DEFAULTS[id].path,
-      script: '',
-      resourceDir: BUILTIN_DEFAULTS[id].resourceDir,
-      hidden: false,
-    })),
-    custom: [],
-  };
-}
-
-function isBuiltinProjectId(id: string): id is ProjectId {
-  return Object.prototype.hasOwnProperty.call(BUILTIN_DEFAULTS, id);
+  // 没有任何内置项目：初始为空，全部由用户点「＋」自行添加
+  return { custom: [] };
 }
 
 function getProjectConfigEntry(id: string): ProjectConfigEntry | undefined {
-  return state.projectConfig.builtins.find((e) => e.id === id) ?? state.projectConfig.custom.find((e) => e.id === id);
+  return state.projectConfig.custom.find((e) => e.id === id);
 }
 
 function hasLaunchConfig(p: ProjectDef): boolean {
   const cfg = getProjectConfigEntry(p.id);
   return !!(p.path.trim() || (cfg?.script ?? '').trim());
-}
-
-function syncBuiltinProjectDefs(): void {
-  for (const id of PROJECT_ORDER) {
-    const def = PROJECTS[id];
-    const base = BUILTIN_DEFAULTS[id];
-    const cfg = state.projectConfig.builtins.find((e) => e.id === id);
-    def.label = cfg?.name || base.label;
-    const launchPath = typeof cfg?.launchPath === 'string' ? cfg.launchPath.trim() : '';
-    def.path = launchPath || base.path;
-    def.title = cfg && cfg.name && cfg.name !== base.label ? cfg.name : base.title;
-  }
 }
 
 function rebuildCustomProjectDefs(): void {
@@ -920,10 +552,10 @@ function rebuildCustomProjectDefs(): void {
     keep.add(c.id);
     const prev = customProjectDefs.get(c.id);
     customProjectDefs.set(c.id, {
-      id: c.id as unknown as ProjectId,
-      label: c.name,
-      sub: '自定义',
-      title: c.name,
+      id: c.id,
+      label: c.shortName, // 简称：左栏上方大字
+      sub: c.name, // 项目名：左栏下方小字
+      title: `${c.shortName} · ${c.name}`,
       path: c.launchPath,
       kind: 'custom',
       railOn: prev?.railOn ?? false,
@@ -936,74 +568,51 @@ function rebuildCustomProjectDefs(): void {
 }
 
 function getProjectDef(id: string): ProjectDef | undefined {
-  if (isBuiltinProjectId(id)) return PROJECTS[id];
   return customProjectDefs.get(id);
 }
 
 function visibleRailProjectDefs(): ProjectDef[] {
-  const builtins = PROJECT_ORDER
-    .filter((id) => !getProjectConfigEntry(id)?.hidden)
-    .map((id) => PROJECTS[id]);
-  const custom = state.projectConfig.custom
+  return state.projectConfig.custom
     .filter((c) => !c.hidden)
     .map((c) => customProjectDefs.get(c.id))
     .filter((x): x is ProjectDef => !!x);
-  return [...builtins, ...custom];
 }
 
 function allProjectDefs(): ProjectDef[] {
-  return [
-    ...PROJECT_ORDER.map((id) => PROJECTS[id]),
-    ...state.projectConfig.custom.map((c) => customProjectDefs.get(c.id)).filter((x): x is ProjectDef => !!x),
-  ];
+  return state.projectConfig.custom
+    .map((c) => customProjectDefs.get(c.id))
+    .filter((x): x is ProjectDef => !!x);
 }
 
 function applyProjectConfig(view: ProjectConfigView, rerender = true): void {
-  const base = defaultProjectConfigView();
-  const builtins = base.builtins.map((fallback) => {
-    const incoming = Array.isArray(view?.builtins) ? view.builtins.find((e) => e.id === fallback.id) : undefined;
-    if (!incoming) return fallback;
-    const launchPath = typeof incoming.launchPath === 'string' ? incoming.launchPath.trim() : '';
-    const resourceDir = typeof incoming.resourceDir === 'string' ? incoming.resourceDir.trim() : '';
-    return {
-      ...fallback,
-      name: typeof incoming.name === 'string' && incoming.name.trim() ? incoming.name.trim() : fallback.name,
-      launchPath: launchPath || fallback.launchPath,
-      script: typeof incoming.script === 'string' ? incoming.script : '',
-      resourceDir: resourceDir || fallback.resourceDir,
-      hidden: incoming.hidden === true,
-    };
-  });
   const custom = (Array.isArray(view?.custom) ? view.custom : [])
-    .filter((c) => c && typeof c.id === 'string' && typeof c.name === 'string' && c.name.trim())
+    .filter((c) => c && typeof c.id === 'string' && typeof c.shortName === 'string' && typeof c.name === 'string' && c.shortName.trim() && c.name.trim())
     .map((c) => ({
       id: c.id,
-      builtin: false,
+      shortName: c.shortName.trim(),
       name: c.name.trim(),
       launchPath: typeof c.launchPath === 'string' ? c.launchPath.trim() : '',
       script: typeof c.script === 'string' ? c.script : '',
       resourceDir: typeof c.resourceDir === 'string' ? c.resourceDir.trim() : '',
       hidden: c.hidden === true,
     }));
-  state.projectConfig = { builtins, custom };
-  for (const e of [...builtins, ...custom]) {
+  state.projectConfig = { custom };
+  for (const e of custom) {
     if (e.resourceDir) state.projectRootPaths[e.id] = e.resourceDir;
     else delete state.projectRootPaths[e.id];
   }
-  syncBuiltinProjectDefs();
   rebuildCustomProjectDefs();
+  const visible = visibleRailProjectDefs();
   const wfDef = getProjectDef(state.wfProject);
   if (!wfDef || getProjectConfigEntry(state.wfProject)?.hidden) {
-    const first = visibleRailProjectDefs()[0];
-    if (first) state.wfProject = first.id;
+    state.wfProject = visible[0]?.id ?? '';
   }
   const assetCfg = getProjectConfigEntry(state.project);
   if (!getAssetDef(state.project) || assetCfg?.hidden) {
-    const fallback = state.projectConfig.builtins.find((b) => !b.hidden)?.id
-      ?? state.projectConfig.custom.find((c) => !c.hidden && c.resourceDir.trim())?.id
+    state.project = visible.find((p) => (getProjectConfigEntry(p.id)?.resourceDir ?? '').trim())?.id
+      ?? visible[0]?.id
       ?? state.customResources[0]?.id
-      ?? 'comfy-img';
-    state.project = fallback;
+      ?? '';
   }
   if (rerender) {
     renderRail();
@@ -1032,7 +641,7 @@ async function loadProjectConfig(): Promise<void> {
     renderFolderHead();
     void openProjectAssets(state.project, true);
   } else {
-    // 配置异步返回后若路径发生变化，重新取一次资源，避免停留在示例/旧目录。
+    // 配置异步返回后若路径发生变化，重新取一次资源，避免停留在旧目录。
     const curEntry = getProjectConfigEntry(state.project);
     if ((curEntry?.resourceDir ?? '') !== prevRoot || (curEntry?.launchPath ?? '') !== prevLaunch) {
       delete state.assetsCache[state.project];
@@ -1041,32 +650,22 @@ async function loadProjectConfig(): Promise<void> {
       void openProjectAssets(state.project, true);
     }
   }
+  // 启动时配置异步到达可能晚于首次嵌入状态查询；在这里为最终选中的项目补读标签索引。
+  if (state.project) void refreshEmbedTags(state.project);
   for (const c of state.projectConfig.custom) void probeOneProject(c.id);
 }
 
 function getAssetDef(id: string): ProjectDef | undefined {
-  const fixed = isBuiltinProjectId(id) ? PROJECTS[id] : undefined;
-  if (fixed) {
-    if (getProjectConfigEntry(id)?.hidden) return undefined;
-    return fixed;
-  }
+  if (!id) return undefined;
   const customProject = getProjectConfigEntry(id);
-  if (customProject && !customProject.builtin && !customProject.hidden && customProject.resourceDir.trim()) {
-    return {
-      id: id as unknown as ProjectId,
-      label: customProject.name,
-      sub: '',
-      title: customProject.name,
-      path: customProject.resourceDir.trim(),
-      kind: 'custom',
-      railOn: false,
-      pill: { text: '静默', cls: 'off' },
-    };
+  if (customProject) {
+    if (customProject.hidden || !customProject.resourceDir.trim()) return undefined;
+    return customProjectDefs.get(id);
   }
   const custom = state.customResources.find((r) => r.id === id);
   if (!custom) return undefined;
   return {
-    id: custom.id as unknown as ProjectId,
+    id: custom.id,
     label: custom.name,
     sub: '',
     title: custom.name,
@@ -1076,7 +675,6 @@ function getAssetDef(id: string): ProjectDef | undefined {
     pill: { text: '自定义', cls: 'off' },
   };
 }
-
 function displayRootPath(pid: string): string {
   const known = state.projectRootPaths[pid];
   if (known !== undefined) return known;
@@ -1106,11 +704,7 @@ function renderFolderHead(): void {
 function renderTitleProjects(): void {
   const el = document.getElementById('titleProjects');
   if (!el) return;
-  const fixed = PROJECT_ORDER.filter((id) => !getProjectConfigEntry(id)?.hidden).map((id) => {
-    const p = PROJECTS[id];
-    const sel = state.project === id;
-    return `<button class="tproj${sel ? ' sel' : ''}" type="button" role="tab" aria-selected="${sel}" data-project="${id}" title="${esc(p.title)}"><span class="tproj-label">${esc(p.label)}</span></button>`;
-  }).join('');
+  // 顶部项目栏只展示用户自己的资源：自定义资源（＋ 添加）与填写了资源目录的自定义项目
   const addBtn = `<button class="tproj-add" type="button" data-action="add-custom-resource" title="添加自定义资源" aria-label="添加自定义资源">${ICON_PLUS}</button>`;
   const custom = state.customResources.map((r) => {
     const sel = state.project === r.id;
@@ -1120,9 +714,9 @@ function renderTitleProjects(): void {
     .filter((c) => !c.hidden && c.resourceDir.trim() && !state.customResources.some((r) => r.id === c.id))
     .map((c) => {
       const sel = state.project === c.id;
-      return `<button class="tproj${sel ? ' sel' : ''}" type="button" role="tab" aria-selected="${sel}" data-project="${esc(c.id)}" title="${esc(c.name)}"><span class="tproj-label">${esc(c.name)}</span></button>`;
+      return `<button class="tproj${sel ? ' sel' : ''}" type="button" role="tab" aria-selected="${sel}" data-project="${esc(c.id)}" title="${esc(c.shortName)} · ${esc(c.name)}"><span class="tproj-label">${esc(c.shortName)}</span></button>`;
     }).join('');
-  el.innerHTML = fixed + addBtn + custom + pluggable;
+  el.innerHTML = addBtn + custom + pluggable;
 }
 
 async function loadCustomResources(): Promise<void> {
@@ -1259,7 +853,7 @@ function renderRail(): void {
       const sel = state.wfProject === p.id && !state.showProjectSettings;
       return `<button class="rail-item${sel ? ' sel' : ''}${p.railOn ? ' running' : ''}" type="button" data-project="${esc(p.id)}" title="${esc(p.title)}" aria-pressed="${sel}">
         <span class="rlabel">${esc(p.label)}</span>
-        <span class="rsub" title="${esc(p.subTitle ?? p.sub)}">${esc(p.sub)}</span>
+        <span class="rsub" title="${esc(p.sub)}">${esc(p.sub)}</span>
         <span class="switch${p.railOn ? ' on' : ''}" role="switch" aria-checked="${p.railOn}" aria-label="${esc(p.title)} 启停" title="${esc(p.title)} 启停"><i></i></span>
       </button>`;
     }).join('');
@@ -1525,12 +1119,6 @@ function updateRuntimeStatus(): void {
     runEl.textContent = `${defs.length} 个项目 · ${runCount} 个运行`;
     runEl.classList.toggle('ok', runCount > 0);
   }
-  const comfyEl = document.getElementById('statusComfy');
-  if (comfyEl) {
-    comfyEl.textContent = state.comfyProbe === 'running'
-      ? '运行中'
-      : state.comfyProbe === 'stopped' ? '未运行' : '探测中…';
-  }
 }
 
 async function probeOneProject(id: string): Promise<void> {
@@ -1548,17 +1136,34 @@ async function probeOneProject(id: string): Promise<void> {
   }
   p.railOn = running;
   p.pill = running ? { text: '运行中', cls: 'run' } : { text: '静默', cls: 'off' };
-  if (id === 'comfy-img') state.comfyProbe = running ? 'running' : 'stopped';
   updateRuntimeStatus();
   renderRail();
   if (state.wfProject === id) renderCol2(true);
-}
-
-async function probeAllProjects(): Promise<void> {
-  await Promise.allSettled(allProjectDefs().map((p) => probeOneProject(p.id)));
+  scheduleRunningPoll();
 }
 
 let pollingRunning = false;
+const RUNNING_POLL_MS = 2500;
+let runningPollTimer: number | undefined;
+
+function stopRunningPoll(): void {
+  if (runningPollTimer !== undefined) {
+    window.clearTimeout(runningPollTimer);
+    runningPollTimer = undefined;
+  }
+}
+
+/** 只有至少一个项目处于运行态且窗口可见时才定时探测；全停后不留常驻定时器。 */
+function scheduleRunningPoll(): void {
+  if (runningPollTimer !== undefined) return;
+  if (document.visibilityState !== 'visible') return;
+  if (!allProjectDefs().some((p) => p.railOn)) return;
+  runningPollTimer = window.setTimeout(() => {
+    runningPollTimer = undefined;
+    void pollRunningProjects().finally(() => scheduleRunningPoll());
+  }, RUNNING_POLL_MS);
+}
+
 async function pollRunningProjects(): Promise<void> {
   if (pollingRunning) return;
   pollingRunning = true;
@@ -1573,7 +1178,6 @@ async function pollRunningProjects(): Promise<void> {
       if (!running) {
         p.railOn = false;
         p.pill = { text: '静默', cls: 'off' };
-        if (id === 'comfy-img') state.comfyProbe = 'stopped';
         updateRuntimeStatus();
         renderRail();
         if (state.wfProject === id) renderCol2(true);
@@ -1602,14 +1206,14 @@ async function toggleProjectSwitch(id: string): Promise<void> {
     const res = await api.supervisorAction(id, action);
     toast(res.message || (res.ok ? (action === 'start' ? '已启动' : '已停止') : '操作失败'));
     await probeOneProject(id);
-    if (id === 'docker' && action === 'start') await probeOneProject('n8n');
   } catch {
     toast('操作失败：' + p.title);
   }
 }
 
 async function stopCurrentProject(): Promise<void> {
-  const p = currentWfProject();
+  const p = getProjectDef(state.wfProject);
+  if (!p) return;
   const api = getApi();
   if (!api || typeof api.supervisorAction !== 'function') {
     toast('未连接主进程，无法停止');
@@ -1662,10 +1266,8 @@ function switchAssetProject(pid: string): void {
   renderMediaTags();
   renderFolders();
   renderMasonry();
-  updateOptionsBar();
-  updateSelectionUI();
   void refreshEmbedTags(pid);
-  void fetchTagDefs(true);
+  void fetchTagDefs();
   // 防抖：快速来回切项目时只加载最后停下的项目，避免并发扫描与大数据集反复渲染导致卡死
   projectLoadTimer = window.setTimeout(() => {
     projectLoadTimer = undefined;
@@ -1673,74 +1275,8 @@ function switchAssetProject(pid: string): void {
   }, 120);
 }
 
-async function refreshCurrent(): Promise<void> {
-  const pid = state.project;
-  if (PROJECTS[pid as ProjectId]) void probeOneProject(pid as ProjectId);
-  await openProjectAssets(pid, true);
-  if (state.project === pid) toast('已刷新');
-}
-
 /* ============================================================
- * 工作流标签集合与默认工作流
- * ============================================================ */
-
-function initialTagSet(p: ProjectDef): string[] {
-  const workflows = p.workflows ?? [];
-  const seen = new Set<string>();
-  const present: string[] = [];
-  for (const w of workflows) {
-    for (const t of w.tags) {
-      if (!seen.has(t)) {
-        seen.add(t);
-        present.push(t);
-      }
-    }
-  }
-  const ordered = orderTags(present);
-  return ordered;
-}
-
-function getTagSet(p: ProjectDef): string[] {
-  if (!p.workflows) return [];
-  const cached = state.wfTagCache.get(p.id);
-  if (cached) return cached;
-  const key = `lrc.wfTags.${p.id}`;
-  const raw = lsGet(key);
-  let tags: string[] | null = null;
-  if (raw !== null) {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.every((x) => typeof x === 'string')) {
-        tags = Array.from(new Set(parsed as string[]));
-      }
-    } catch {
-      tags = null;
-    }
-  }
-  const result = tags ?? initialTagSet(p);
-  state.wfTagCache.set(p.id, result);
-  return result;
-}
-
-function saveTagSet(p: ProjectDef, tags: string[]): void {
-  state.wfTagCache.set(p.id, tags);
-  lsSet(`lrc.wfTags.${p.id}`, JSON.stringify(tags));
-}
-
-function getDefaultWorkflow(p: ProjectDef): string {
-  const list = p.workflows ?? [];
-  if (list.length === 0) return '';
-  const stored = lsGet(`lrc.defaultWf.${p.id}`);
-  if (stored && list.some((w) => w.file === stored)) return stored;
-  return list[0].file;
-}
-
-function setDefaultWorkflow(p: ProjectDef, file: string): void {
-  lsSet(`lrc.defaultWf.${p.id}`, file);
-}
-
-/* ============================================================
- * 第二栏渲染
+ * 第二栏渲染（只有用户自定义项目）
  * ============================================================ */
 
 function pillHtml(p: ProjectDef): string {
@@ -1748,9 +1284,7 @@ function pillHtml(p: ProjectDef): string {
 }
 
 function col2HeadHtml(p: ProjectDef, tabsHtml: string): string {
-  const primaryLabel = p.kind === 'custom'
-    ? (p.railOn ? '重新启动' : '启动脚本')
-    : (p.id === 'comfy-img' && !p.railOn ? '启动 ComfyUI' : '打开界面');
+  const primaryLabel = p.railOn ? '重新启动' : '启动脚本';
   const hasPath = !!p.path.trim();
   const pathHtml = hasPath ? esc(p.path) : '未配置 · 在「项目设置」中填写';
   return `
@@ -1772,177 +1306,65 @@ function col2HeadHtml(p: ProjectDef, tabsHtml: string): string {
         <span class="spacer"></span>
         <button class="icon-btn" type="button" title="刷新工作流" aria-label="刷新工作流" data-action="refresh-wf">${ICON_REFRESH}</button>
         <button class="icon-btn" type="button" title="打开项目目录" aria-label="打开项目目录" data-action="open-dir">${ICON_FOLDER}</button>
-        <button class="icon-btn" type="button" title="停止（待接入 supervisor）" aria-label="停止" data-action="stop">${ICON_STOP}</button>
+        <button class="icon-btn" type="button" title="停止" aria-label="停止" data-action="stop">${ICON_STOP}</button>
       </div>
     </div>`;
-}
-
-function workflowRowHtml(p: ProjectDef, w: WorkflowEntry, tagSet: string[], defaultFile: string): string {
-  const isDefault = w.file === defaultFile;
-  const visibleTags = tagSet.length > 0 ? w.tags.filter((t) => tagSet.includes(t)) : [];
-  const tagsHtml = visibleTags.map((t) => `<span class="wtag">${esc(t)}</span>`).join('');
-  return `
-    <div class="wf-row${isDefault ? ' sel' : ''}" data-file="${esc(w.file)}" role="button" tabindex="0" title="${esc(w.file)}">
-      <span class="radio" aria-hidden="true"></span>
-      <div class="wf-txt">
-        <div class="wf-name-row"><div class="wf-name">${esc(w.file)}</div>${isDefault ? '<span class="def-badge">默认</span>' : ''}</div>
-        <div class="wf-sub">${tagsHtml}<span class="wf-time">${esc(formatMtime(w.mtime))}</span></div>
-      </div>
-    </div>`;
-}
-
-function workflowsBodyHtml(p: ProjectDef): string {
-  const workflows = p.workflows ?? [];
-  const tagSet = getTagSet(p);
-  let filter = state.wfFilter[p.id] ?? null;
-  if (filter !== null && !tagSet.includes(filter)) {
-    filter = null;
-    state.wfFilter[p.id] = null;
-  }
-  const defaultFile = getDefaultWorkflow(p);
-  const visible = filter === null ? workflows : workflows.filter((w) => w.tags.includes(filter));
-  const chipHtml = [
-    `<button class="chip wchip${filter === null ? ' on' : ''}" type="button" data-action="wf-filter" data-tag="">全部 <small>${workflows.length}</small></button>`,
-    ...orderTags(tagSet).map((tag) => {
-      const count = workflows.filter((w) => w.tags.includes(tag)).length;
-      return `<button class="chip wchip${filter === tag ? ' on' : ''}" type="button" data-action="wf-filter" data-tag="${esc(tag)}">${esc(tag)} <small>${count}</small></button>`;
-    }),
-    `<button class="icon-btn" id="wfManageTags" type="button" title="管理工作流标签（新建 / 删除）" aria-label="管理工作流标签" data-action="wf-manage-tags">＋</button>`,
-  ].join('');
-  const listHtml = visible.length > 0
-    ? visible.map((w) => workflowRowHtml(p, w, tagSet, defaultFile)).join('')
-    : '<div class="wf-empty">没有匹配的工作流</div>';
-  const isDemo = workflows.length > 0 && workflows.every((w) => /^(sample|demo)[-_]/i.test(w.file));
-  return `
-    <div class="wf-tagbar" role="group" aria-label="按标签筛选工作流">${chipHtml}</div>
-    <div class="sec-label"><span>工作流 · 按修改时间${isDemo ? ' · 示例' : ''}</span><span class="count">${visible.length}</span></div>
-    <div class="wf-list">${listHtml}</div>
-    <div class="c2-foot"><span id="defaultWf">启动默认：${esc(defaultFile || '—')}</span><code>${isDemo ? '合成示例数据' : '左侧圆点 = 启动工作流'}</code></div>`;
-}
-
-function presetsBodyHtml(p: ProjectDef): string {
-  const presets = p.presets ?? [];
-  const selected = state.presetSel[p.id] ?? 0;
-  const rows = presets.map((preset, idx) => `
-    <div class="wf-row${idx === selected ? ' sel' : ''}" data-action="preset" data-preset-idx="${idx}" role="button" tabindex="0" style="height:56px;align-items:flex-start;padding-top:6px;">
-      <span class="radio" aria-hidden="true" style="margin-top:3px;"></span>
-      <div class="wf-txt">
-        <div class="wf-name">${esc(preset.title)}</div>
-        <div class="wf-meta prompt-meta">${esc(preset.prompt)}</div>
-      </div>
-      <button class="icon-btn preset-go" type="button" style="opacity:1" title="套用预设" aria-label="套用预设 ${esc(preset.title)}" data-action="preset" data-preset-idx="${idx}">${ICON_ARROW}</button>
-    </div>`).join('');
-  return `
-    <div class="sec-label"><span>提示词预设 · 按常用排序</span><span class="count">${presets.length}</span></div>
-    <div class="wf-list">${rows}</div>
-    <div class="c2-foot"><span>选预设 → 填入提示词框</span><code>可另存为我的预设</code></div>`;
-}
-
-function llamaBodyHtml(): string {
-  if (LLAMA_SCRIPTS.length === 0) {
-    return `
-    <div class="sec-label"><span>模型与启动脚本</span><span class="count">0</span></div>
-    <div class="wf-list"><div class="wf-empty">尚未配置模型启动脚本<br>请在「项目设置」中填写通用启动脚本与启动路径</div></div>
-    <div class="c2-foot"><span>未配置启动脚本</span><code>在「项目设置」中填写</code></div>`;
-  }
-  const runningScript = PROJECTS.llama.railOn ? state.llamaScript : '';
-  const rows = LLAMA_SCRIPTS.map((s) => {
-    const isRunning = !!runningScript && runningScript === s.script;
-    return `
-    <div class="wf-row${isRunning ? ' sel' : ''}" style="height:52px;">
-      <span class="radio" aria-hidden="true"></span>
-      <div class="wf-txt">
-        <div class="wf-name-row">
-          <div class="wf-name" title="${esc(s.model)}">${esc(s.model)}</div>
-          ${isRunning ? '<span class="pill run">运行中</span>' : s.conflict ? `<span class="pill warn">${esc(s.port)} 冲突</span>` : `<span class="pill off">${esc(s.port)}</span>`}
-        </div>
-        <div class="wf-sub"><span class="wtag">${esc(s.script)}</span><span class="wf-time">${isRunning ? `端口 ${esc(s.port)}` : s.conflict ? '端口冲突' : ''}</span></div>
-      </div>
-      ${isRunning
-        ? '<button class="btn editor" type="button" data-action="stop-llama" data-script="' + esc(s.script) + '">停止</button>'
-        : `<button class="btn editor" type="button" data-action="start-llama" data-model="${esc(s.model)}" data-script="${esc(s.script)}" data-port="${esc(s.port)}" data-conflict="${s.conflict ? '1' : ''}">启动</button>`}
-    </div>`;
-  }).join('');
-  return `
-    <div class="sec-label"><span>模型与启动脚本</span><span class="count">${LLAMA_SCRIPTS.length}</span></div>
-    <div class="wf-list">${rows}</div>
-    <div class="c2-foot"><span>启动后高亮正在运行的模型</span><code>端口冲突自动提示</code></div>`;
-}
-
-function dockerBodyHtml(): string {
-  if (COMPOSE_ITEMS.length === 0) {
-    return `
-    <div class="sec-label"><span>Compose 服务</span><span class="count">0</span></div>
-    <div class="wf-list"><div class="wf-empty">尚未配置 Compose 服务<br>在「项目设置」中填写启动脚本或启动路径后，可在此管理外部容器服务</div></div>
-    <div class="c2-foot"><span>Docker Desktop 为可选的外部引擎</span><code>未配置 Compose 项目</code></div>`;
-  }
-  const rows = COMPOSE_ITEMS.map((item) => `
-    <div class="wf-row" style="height:52px;">
-      <span class="radio" aria-hidden="true"></span>
-      <div class="wf-txt">
-        <div class="wf-name-row"><div class="wf-name">${esc(item.name)}</div></div>
-        <div class="wf-sub"><span class="wf-meta" style="margin-top:0;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;">${esc(item.path)}</span></div>
-      </div>
-      <button class="btn editor" type="button" data-action="start-compose" data-name="${esc(item.name)}">启动</button>
-    </div>`).join('');
-  return `
-    <div class="sec-label"><span>Compose 服务</span><span class="count">${COMPOSE_ITEMS.length}</span></div>
-    <div class="wf-list">${rows}</div>
-    <div class="c2-foot"><span>Docker Desktop 为外部引擎</span><code>Compose 项目</code></div>`;
 }
 
 function col2Html(p: ProjectDef): string {
-  if (p.kind === 'custom') {
-    const cfg = getProjectConfigEntry(p.id);
-    return col2HeadHtml(p, '<button class="dock-tab active" type="button">自定义项目</button>') + `
+  const cfg = getProjectConfigEntry(p.id);
+  return col2HeadHtml(p, '<button class="dock-tab active" type="button">项目概览</button>') + `
       <div class="ps-info">
+        <div class="ps-info-row"><span>简称（左栏上方大字）</span><code>${esc(p.label)}</code></div>
+        <div class="ps-info-row"><span>项目名（左栏下方小字）</span><code>${esc(p.sub)}</code></div>
         <div class="ps-info-row"><span>启动脚本</span><code>${esc(cfg?.script || '未设置')}</code></div>
         <div class="ps-info-row"><span>启动路径</span><code>${esc(p.path || '未设置')}</code></div>
         <div class="ps-info-row"><span>资源目录</span><code>${esc(cfg?.resourceDir || '未设置')}</code></div>
         <div class="c2-foot"><span>支持 .bat/.cmd/.ps1/.exe/.py 启动脚本</span><code>${p.railOn ? '运行中' : '静默'}</code></div>
       </div>`;
-  }
-  if (p.kind === 'presets') {
-    return col2HeadHtml(p, '<button class="dock-tab active" type="button">提示词预设</button><button class="dock-tab" type="button">生成参数</button>') + presetsBodyHtml(p);
-  }
-  if (p.kind === 'llama') {
-    return col2HeadHtml(p, '<button class="dock-tab active" type="button">启动项</button><button class="dock-tab" type="button">日志</button>') + llamaBodyHtml();
-  }
-  if (p.kind === 'docker') {
-    return col2HeadHtml(p, '<button class="dock-tab active" type="button">启动项</button><button class="dock-tab" type="button">日志</button>') + dockerBodyHtml();
-  }
-  return col2HeadHtml(p, '<button class="dock-tab active" type="button">工作流</button><button class="dock-tab" type="button">启动项</button>') + workflowsBodyHtml(p);
+}
+function renderEmbedSettingsHtml(): string {
+  return `
+    <div class="ps-section-head"><span>嵌入模型</span><small>本机索引</small></div>
+    <div class="ps-add ps-embed">
+      <label class="ps-label"><span>模型目录</span><input class="field ps-input" id="embedModelPath" data-embed-field="modelPath" value="${esc(state.embedModelPath)}" placeholder="模型文件夹路径，如 C:/embeddinggemma-2" autocomplete="off" spellcheck="false"></label>
+      <div class="ps-hint">EmbeddingGemma 2 本地模型文件夹；留空时回退环境变量 LRC_EMBED_MODEL。</div>
+      <button class="btn compact primary" type="button" data-action="embed-settings-save">保存模型路径</button>
+    </div>`;
 }
 
 function renderProjectSettingsHtml(): string {
-  const entries = [...state.projectConfig.builtins, ...state.projectConfig.custom];
+  const entries = state.projectConfig.custom;
   const rows = entries.map((e) => `
-    <div class="ps-row${e.hidden ? ' is-hidden' : ''}" data-project-id="${esc(e.id)}" data-builtin="${e.builtin ? '1' : '0'}">
+    <div class="ps-row${e.hidden ? ' is-hidden' : ''}" data-project-id="${esc(e.id)}">
       <div class="ps-row-head">
-        <b>${esc(e.name)}</b>
-        <span class="ps-badge">${e.builtin ? '内置' : '自定义'}</span>
+        <b>${esc(e.shortName)}<span class="ps-head-name"> · ${esc(e.name)}</span></b>
         <button class="ps-mini${e.hidden ? ' off' : ''}" type="button" data-action="project-toggle-hidden" data-id="${esc(e.id)}" title="${e.hidden ? '点击显示' : '点击隐藏'}">${e.hidden ? '隐藏中' : '显示中'}</button>
-        ${e.builtin ? '' : `<button class="ps-mini danger" type="button" data-action="project-delete" data-id="${esc(e.id)}" title="删除自定义项目">删除</button>`}
+        <button class="ps-mini danger" type="button" data-action="project-delete" data-id="${esc(e.id)}" title="删除项目">删除</button>
       </div>
-      <label class="ps-label"><span>名称</span><input class="field ps-input" data-ps-field="name" value="${esc(e.name)}" autocomplete="off" spellcheck="false"></label>
+      <label class="ps-label"><span>简称</span><input class="field ps-input" data-ps-field="shortName" value="${esc(e.shortName)}" placeholder="左栏上方大字，如 音效" autocomplete="off" spellcheck="false"></label>
+      <label class="ps-label"><span>项目名</span><input class="field ps-input" data-ps-field="name" value="${esc(e.name)}" placeholder="左栏下方小字，如 SFX" autocomplete="off" spellcheck="false"></label>
       <label class="ps-label"><span>启动路径</span><input class="field ps-input" data-ps-field="launchPath" value="${esc(e.launchPath)}" placeholder="工作目录或启动入口路径" autocomplete="off" spellcheck="false"></label>
-      <label class="ps-label"><span>启动脚本</span><input class="field ps-input" data-ps-field="script" value="${esc(e.script)}" placeholder="${e.builtin ? '留空使用内置启动器' : '.bat / .ps1 / .exe / .py'}" autocomplete="off" spellcheck="false"></label>
+      <label class="ps-label"><span>启动脚本</span><input class="field ps-input" data-ps-field="script" value="${esc(e.script)}" placeholder=".bat / .ps1 / .exe / .py" autocomplete="off" spellcheck="false"></label>
       <label class="ps-label"><span>资源目录</span><input class="field ps-input" data-ps-field="resourceDir" value="${esc(e.resourceDir)}" placeholder="可选；填写后顶部项目栏出现" autocomplete="off" spellcheck="false"></label>
       <div class="ps-row-actions"><button class="btn compact primary" type="button" data-action="project-save" data-id="${esc(e.id)}">保存</button></div>
     </div>`).join('');
-  return `
-    ${settingsTabsHtml('projects')}
-    <div class="ps-body" id="settingsPanel-projects" role="tabpanel" aria-labelledby="settingsTab-projects">
-      <div class="ps-section-head"><span>已有项目</span><small>${entries.length} 个</small></div>
-      ${rows}
-      <div class="ps-section-head"><span>添加新项目</span><small>可插拔</small></div>
+  const addForm = state.projectAddOpen ? `
       <div class="ps-add" id="psAddForm">
-        <label class="ps-label"><span>名称</span><input class="field ps-input" data-add-field="name" placeholder="项目名称" autocomplete="off" spellcheck="false"></label>
+        <label class="ps-label"><span>简称</span><input class="field ps-input" data-add-field="shortName" placeholder="左栏上方大字，如 音效" autocomplete="off" spellcheck="false"></label>
+        <label class="ps-label"><span>项目名</span><input class="field ps-input" data-add-field="name" placeholder="左栏下方小字，如 SFX" autocomplete="off" spellcheck="false"></label>
         <label class="ps-label"><span>启动脚本</span><input class="field ps-input" data-add-field="script" placeholder=".bat / .ps1 / .exe / .py 路径" autocomplete="off" spellcheck="false"></label>
         <label class="ps-label"><span>启动路径</span><input class="field ps-input" data-add-field="launchPath" placeholder="工作目录（可留空）" autocomplete="off" spellcheck="false"></label>
         <label class="ps-label"><span>资源目录</span><input class="field ps-input" data-add-field="resourceDir" placeholder="可选；填写后顶部出现资源项目" autocomplete="off" spellcheck="false"></label>
-        <button class="btn compact primary" type="button" data-action="project-add">＋ 添加项目</button>
-      </div>
+        <div class="ps-add-actions"><button class="btn compact primary" type="button" data-action="project-add">确定添加</button><button class="btn compact" type="button" data-action="project-add-cancel">取消</button></div>
+      </div>` : '';
+  return `
+    ${settingsTabsHtml('projects')}
+    <div class="ps-body" id="settingsPanel-projects" role="tabpanel" aria-labelledby="settingsTab-projects">
+      <div class="ps-section-head"><span>已有项目</span><span class="ps-head-right"><small>${entries.length} 个</small><button class="ps-plus" type="button" data-action="project-add-open" title="添加项目" aria-label="添加项目">＋</button></span></div>
+      ${rows}
+      ${addForm}
+      ${renderEmbedSettingsHtml()}
     </div>`;
 }
 
@@ -1954,35 +1376,78 @@ function findProjectRow(id: string): HTMLElement | null {
   return null;
 }
 
+async function loadEmbedSettings(): Promise<void> {
+  const api = getApi();
+  if (!api || typeof api.getEmbedSettings !== 'function') return;
+  try {
+    const res = await api.getEmbedSettings();
+    if (res && res.ok && res.settings) {
+      state.embedModelPath = typeof res.settings.modelPath === 'string' ? res.settings.modelPath : '';
+      const input = document.getElementById('embedModelPath') as HTMLInputElement | null;
+      if (input && document.activeElement !== input) input.value = state.embedModelPath;
+    }
+  } catch {
+    /* 保留当前已显示的值 */
+  }
+}
+
+async function saveEmbedSettingsFromForm(): Promise<void> {
+  const input = document.getElementById('embedModelPath') as HTMLInputElement | null;
+  const api = getApi();
+  if (!api || typeof api.saveEmbedSettings !== 'function') {
+    toast('未连接主进程，无法保存嵌入模型路径');
+    return;
+  }
+  const value = (input?.value ?? '').trim();
+  try {
+    const res = await api.saveEmbedSettings({ modelPath: value });
+    if (!res.ok) {
+      toast(res.message || '保存嵌入模型路径失败');
+      input?.focus();
+      return;
+    }
+    state.embedModelPath = res.settings?.modelPath ?? '';
+    if (input) input.value = state.embedModelPath;
+    toast(res.message || '已保存嵌入模型路径');
+    void refreshEmbedStatus();
+  } catch {
+    toast('保存嵌入模型路径失败');
+  }
+}
+
 async function persistProjectRow(id: string): Promise<void> {
   const cfg = getProjectConfigEntry(id);
   const row = findProjectRow(id);
   if (!cfg || !row) return;
   const val = (field: string): string => (row.querySelector<HTMLInputElement>(`[data-ps-field="${field}"]`)?.value ?? '').trim();
-  const patch = { name: val('name'), launchPath: val('launchPath'), script: val('script'), resourceDir: val('resourceDir') };
-  if (!patch.name) {
-    toast('请填写项目名称');
+  const shortName = val('shortName');
+  const name = val('name');
+  if (!shortName) {
+    toast('请填写简称');
     return;
   }
+  if (!name) {
+    toast('请填写项目名');
+    return;
+  }
+  const patch = { shortName, name, launchPath: val('launchPath'), script: val('script'), resourceDir: val('resourceDir') };
   const api = getApi();
-  if (!api) {
+  if (!api || typeof api.updateProject !== 'function') {
     toast('未连接主进程');
     return;
   }
   const prevAsset = state.project;
   try {
-    const res = cfg.builtin
-      ? (typeof api.saveBuiltinProject === 'function' ? await api.saveBuiltinProject(id, patch) : null)
-      : (typeof api.updateProject === 'function' ? await api.updateProject(id, patch) : null);
-    if (!res || !res.ok) {
-      toast(res?.message || '保存项目设置失败');
+    const res = await api.updateProject(id, patch);
+    if (!res.ok) {
+      toast(res.message || '保存项目设置失败');
       return;
     }
     if (res.config) applyProjectConfig(res.config, true);
     else await loadProjectConfig();
     delete state.assetsCache[id];
     delete state.assetsPending[id];
-    toast(`已保存项目设置：${patch.name}`);
+    toast(`已保存项目设置：${shortName}`);
     if (state.project === id) {
       renderFolderHead();
       void openProjectAssets(id, true);
@@ -1998,9 +1463,13 @@ async function addProjectFromForm(): Promise<void> {
   const form = document.getElementById('psAddForm');
   if (!form) return;
   const val = (field: string): string => (form.querySelector<HTMLInputElement>(`[data-add-field="${field}"]`)?.value ?? '').trim();
-  const payload = { name: val('name'), script: val('script'), launchPath: val('launchPath'), resourceDir: val('resourceDir') };
+  const payload = { shortName: val('shortName'), name: val('name'), script: val('script'), launchPath: val('launchPath'), resourceDir: val('resourceDir') };
+  if (!payload.shortName) {
+    toast('请填写简称');
+    return;
+  }
   if (!payload.name) {
-    toast('请填写项目名称');
+    toast('请填写项目名');
     return;
   }
   const api = getApi();
@@ -2015,10 +1484,16 @@ async function addProjectFromForm(): Promise<void> {
       return;
     }
     const newId = res.project?.id || '';
+    state.projectAddOpen = false;
     if (res.config) applyProjectConfig(res.config, true);
     else await loadProjectConfig();
     if (newId) void probeOneProject(newId);
-    toast(payload.resourceDir ? `已添加项目：${payload.name}（顶部已出现资源项目）` : `已添加项目：${payload.name}`);
+    if (state.project) {
+      renderFolderHead();
+      void openProjectAssets(state.project, true);
+      void refreshEmbedTags(state.project);
+    }
+    toast(`已添加项目：${payload.shortName}`);
   } catch {
     toast('添加项目失败');
   }
@@ -2028,23 +1503,21 @@ async function toggleProjectHiddenAction(id: string): Promise<void> {
   const cfg = getProjectConfigEntry(id);
   if (!cfg) return;
   const api = getApi();
-  if (!api) {
+  if (!api || typeof api.updateProject !== 'function') {
     toast('未连接主进程');
     return;
   }
   const nextHidden = !cfg.hidden;
   const prevAsset = state.project;
   try {
-    const res = cfg.builtin
-      ? (typeof api.saveBuiltinProject === 'function' ? await api.saveBuiltinProject(id, { hidden: nextHidden }) : null)
-      : (typeof api.updateProject === 'function' ? await api.updateProject(id, { hidden: nextHidden }) : null);
-    if (!res || !res.ok) {
-      toast(res?.message || '操作失败');
+    const res = await api.updateProject(id, { hidden: nextHidden });
+    if (!res.ok) {
+      toast(res.message || '操作失败');
       return;
     }
     if (res.config) applyProjectConfig(res.config, true);
     else await loadProjectConfig();
-    toast(nextHidden ? `已隐藏：${cfg.name}` : `已显示：${cfg.name}`);
+    toast(nextHidden ? `已隐藏：${cfg.shortName}` : `已显示：${cfg.shortName}`);
     if (state.project !== prevAsset) {
       renderFolderHead();
       void openProjectAssets(state.project, true);
@@ -2056,7 +1529,7 @@ async function toggleProjectHiddenAction(id: string): Promise<void> {
 
 async function deleteProjectAction(id: string): Promise<void> {
   const cfg = getProjectConfigEntry(id);
-  if (!cfg || cfg.builtin) return;
+  if (!cfg) return;
   const api = getApi();
   if (!api || typeof api.deleteProject !== 'function') {
     toast('未连接主进程，无法删除项目');
@@ -2073,17 +1546,17 @@ async function deleteProjectAction(id: string): Promise<void> {
     else await loadProjectConfig();
     delete state.assetsCache[id];
     delete state.assetsPending[id];
-    toast(`已删除项目：${cfg.name}`);
+    toast(`已删除项目：${cfg.shortName}`);
     if (state.project !== prevAsset) {
       renderFolderHead();
       void openProjectAssets(state.project, true);
+      if (state.project) void refreshEmbedTags(state.project);
     }
   } catch {
     toast('删除项目失败');
   }
 }
-
-function renderCol2(preserveScroll = false): void {
+function renderCol2(_preserveScroll = false): void {
   const container = document.getElementById('col2');
   if (!container) return;
   const ws = document.getElementById('workspace');
@@ -2097,13 +1570,13 @@ function renderCol2(preserveScroll = false): void {
     container.innerHTML = state.settingsTab === 'mcp-cli' ? renderAgentPanelHtml(state.agentConfig) : renderProjectSettingsHtml();
     return;
   }
-  const prevScroll = preserveScroll ? (container.querySelector('.wf-list')?.scrollTop ?? 0) : 0;
-  const p = getProjectDef(state.wfProject) ?? PROJECTS['comfy-img'];
-  container.innerHTML = col2Html(p);
-  if (preserveScroll) {
-    const list = container.querySelector('.wf-list');
-    if (list) list.scrollTop = prevScroll;
+  const p = getProjectDef(state.wfProject);
+  if (!p) {
+    // 应用不再内置任何项目：没有项目时第二栏显示引导，工作区保持为空
+    container.innerHTML = `<div class="col-empty" role="status"><b>还没有项目</b><span>点左下角齿轮打开「项目设置」，再点右上角「＋」添加第一个项目。</span></div>`;
+    return;
   }
+  container.innerHTML = col2Html(p);
 }
 
 /* ============================================================
@@ -2137,8 +1610,6 @@ async function refreshEmbedTags(pid: string, options?: { silent?: boolean }): Pr
     if (!silent && state.project === pid) {
       renderMediaTags();
       renderMasonry();
-      updateOptionsBar();
-      updateSelectionUI();
     }
     return;
   }
@@ -2150,6 +1621,8 @@ async function refreshEmbedTags(pid: string, options?: { silent?: boolean }): Pr
       byPath: data && data.byPath && typeof data.byPath === 'object' ? data.byPath : {},
     };
     state.embedTagsCache[pid] = safe;
+    // 标签定义按需加载：只有真的存在索引标签时才读取分类体系（管理弹窗仍会主动刷新）。
+    if (!state.tagDefsLoaded && safe.tags.length > 0) void fetchTagDefs();
   } catch {
     state.embedTagsCache[pid] = { indexed: 0, tags: [], byPath: {} };
   }
@@ -2160,8 +1633,6 @@ async function refreshEmbedTags(pid: string, options?: { silent?: boolean }): Pr
     renderMediaTags();
     if (hadTagFilter) {
       renderMasonry();
-      updateOptionsBar();
-      updateSelectionUI();
     }
   }
   updateRetagButton();
@@ -2556,32 +2027,84 @@ function currentFolderPath(pid: string): string {
   return state.currentFolder[pid] ?? '';
 }
 
+const MEDIA_TIME_LIMITS: Record<string, number> = {
+  '今天': 24 * 60 * 60 * 1000,
+  '3天内': 3 * 24 * 60 * 60 * 1000,
+  '1周内': 7 * 24 * 60 * 60 * 1000,
+  '1月内': 30 * 24 * 60 * 60 * 1000,
+};
+let favoritesRev = 0;
+
+/* 筛选结果按输入状态记忆化：一次重绘里 renderMasonry / updateSelectionUI / updateOptionsBar
+ * 会多次取可见列表，命中去重后只做一次 O(n) 过滤。 */
+interface VisibleMediaCache {
+  source: MediaFile[];
+  project: string;
+  search: string;
+  timeFilter: string | null;
+  mediaTag: string | null;
+  favoritesRev: number;
+  tagsRef: EmbedTagsResult | undefined;
+  bucket: number;
+  list: MediaFile[];
+}
+let visibleMediaCache: VisibleMediaCache | null = null;
+const lowerNameCache = new WeakMap<MediaFile, { name: string; path: string }>();
+
 function visibleMediaFiles(): MediaFile[] {
   const q = state.search.trim().toLowerCase();
   const now = Date.now();
-  const timeLimits: Record<string, number> = {
-    '今天': 24 * 60 * 60 * 1000,
-    '3天内': 3 * 24 * 60 * 60 * 1000,
-    '1周内': 7 * 24 * 60 * 60 * 1000,
-    '1月内': 30 * 24 * 60 * 60 * 1000,
-  };
-  return state.currentFiles.filter((f) => {
+  const tf = state.timeFilter;
+  const mt = state.mediaTagSelected;
+  const tagsRef = state.embedTagsCache[state.project];
+  // 时间筛选是相对当前时刻的；用 5 秒桶保证跨边界时会刷新，其余情况零成本命中。
+  const bucket = tf && tf !== '收藏' ? Math.floor(now / 5000) : 0;
+  const cached = visibleMediaCache;
+  if (
+    cached
+    && cached.source === state.currentFiles
+    && cached.project === state.project
+    && cached.search === q
+    && cached.timeFilter === tf
+    && cached.mediaTag === mt
+    && cached.favoritesRev === favoritesRev
+    && cached.tagsRef === tagsRef
+    && cached.bucket === bucket
+  ) return cached.list;
+  const list = state.currentFiles.filter((f) => {
     if (!isMediaKind(f)) return false;
-    if (q && !(f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q))) return false;
-    const tf = state.timeFilter;
+    if (q) {
+      let lower = lowerNameCache.get(f);
+      if (!lower) {
+        lower = { name: f.name.toLowerCase(), path: f.path.toLowerCase() };
+        lowerNameCache.set(f, lower);
+      }
+      if (!(lower.name.includes(q) || lower.path.includes(q))) return false;
+    }
     if (tf) {
       if (tf === '收藏') {
         if (!state.favorites.has(f.path)) return false;
       } else {
-        const lim = timeLimits[tf] ?? 0;
+        const lim = MEDIA_TIME_LIMITS[tf] ?? 0;
         const t = toMs(f.mtime);
         if (!(lim > 0) || !t || now - t > lim) return false;
       }
     }
-    const mt = state.mediaTagSelected;
     if (mt && !tagsForPath(state.project, f.path).includes(mt)) return false;
     return true;
   });
+  visibleMediaCache = {
+    source: state.currentFiles,
+    project: state.project,
+    search: q,
+    timeFilter: tf,
+    mediaTag: mt,
+    favoritesRev,
+    tagsRef,
+    bucket,
+    list,
+  };
+  return list;
 }
 
 function renderFolders(): void {
@@ -2600,28 +2123,31 @@ function renderFolders(): void {
   const selected = currentFolderPath(pid);
   const rootCount = (assets.files ?? []).filter(isMediaKind).length;
   const parts: string[] = [];
-  const rootCountLabel = assets.demo ? `${rootCount} 项示例` : `${rootCount} 项`;
-  parts.push(`<button class="folder${selected === '' ? ' sel' : ''}" type="button" title="${assets.demo ? '根目录（示例）' : '根目录'}" data-folder="" data-folder-name="根目录">${ICON_FOLDER}<span class="fname">根目录</span><span class="fnum">${rootCountLabel}</span></button>`);
+  parts.push(`<button class="folder${selected === '' ? ' sel' : ''}" type="button" title="根目录" data-folder="" data-folder-name="根目录">${ICON_FOLDER}<span class="fname">根目录</span><span class="fnum">${rootCount} 项</span></button>`);
   for (const f of assets.folders ?? []) {
     parts.push(`<button class="folder${selected === f.path ? ' sel' : ''}" type="button" title="${esc(f.path)}" data-folder="${esc(f.path)}" data-folder-name="${esc(f.name)}">${ICON_FOLDER}<span class="fname">${esc(f.name)}</span><span class="fnum">${esc(formatFolderTime(f.mtime))}</span></button>`);
   }
-  if (assets.demo) parts.push(`<div class="wf-empty">${esc(assets.message || DEMO_UNCONFIGURED_MESSAGE)}<br>可在「项目设置」中填写资源目录</div>`);
-  else if (assets.message) parts.push(`<div class="wf-empty">${esc(assets.message)}</div>`);
+  if (assets.message) parts.push(`<div class="wf-empty">${esc(assets.message)}</div>`);
   el.innerHTML = parts.join('');
 }
 
 async function fetchProjectAssets(pid: string, force = false): Promise<ProjectAssets | undefined> {
+  const emptyState: ProjectAssets = {
+    projectId: pid,
+    root: '',
+    exists: false,
+    folders: [],
+    files: [],
+    message: pid ? '尚未配置资源目录 · 请在「项目设置」中填写' : '还没有项目 · 在「项目设置」中点 ＋ 添加',
+  };
+  if (!pid) {
+    // 已清空所有项目：不展示任何示例或旧项目资源，只给出空状态
+    state.assetsCache[''] = emptyState;
+    return emptyState;
+  }
   const api = getApi();
   if (!api || typeof api.listProjectAssets !== 'function') {
-    const demo = buildDemoAssets(pid);
-    const fallback: ProjectAssets = demo ?? {
-      projectId: pid,
-      root: '',
-      exists: false,
-      folders: [],
-      files: [],
-      message: isBuiltinProjectId(pid) ? '尚未配置资源目录 · 请在「项目设置」中填写' : '未连接主进程',
-    };
+    const fallback: ProjectAssets = { ...emptyState, message: '未连接主进程' };
     state.assetsCache[pid] = fallback;
     return fallback;
   }
@@ -2643,25 +2169,19 @@ async function fetchProjectAssets(pid: string, force = false): Promise<ProjectAs
           files: Array.isArray(data.files) ? data.files : [],
         };
       } else {
-        // 没有可用的本机资源目录：生图 / 视频 / 自动化项目展示明确标注的合成示例，其余项目给出配置引导。
-        const demo = buildDemoAssets(pid);
-        if (demo) {
-          resolved = demo;
-        } else {
-          const backendMessage = data && typeof data.message === 'string' ? data.message.trim() : '';
-          resolved = {
-            projectId: pid,
-            root: data && typeof data.root === 'string' ? data.root : '',
-            exists: false,
-            folders: [],
-            files: [],
-            message: backendMessage || '尚未配置资源目录 · 请在「项目设置」中填写',
-          };
-        }
+        // 不再有任何内置项目的合成示例：没有可用的本机资源目录时只给空状态
+        const backendMessage = data && typeof data.message === 'string' ? data.message.trim() : '';
+        resolved = {
+          projectId: pid,
+          root: data && typeof data.root === 'string' ? data.root : '',
+          exists: false,
+          folders: [],
+          files: [],
+          message: backendMessage || emptyState.message,
+        };
       }
     } catch {
-      const demo = buildDemoAssets(pid);
-      resolved = demo ?? { projectId: pid, root: '', exists: false, folders: [], files: [], message: '读取项目资源失败' };
+      resolved = { projectId: pid, root: '', exists: false, folders: [], files: [], message: '读取项目资源失败' };
     }
     if (resolved.root) state.projectRootPaths[pid] = resolved.root;
     // 后发起的刷新若已开始，不让较旧的扫描覆盖缓存
@@ -2684,20 +2204,20 @@ async function loadCurrentFolderFiles(pid: string): Promise<void> {
     state.currentFiles = [];
     state.filesLoading = false;
     state.filesMessage = assets?.message || '未找到输出目录';
-    if (state.project === pid) { renderMasonry(); updateOptionsBar(); updateSelectionUI(); }
+    if (state.project === pid) { renderMasonry(); }
     return;
   }
   if (folderPath === '') {
     state.filesLoading = false;
     state.filesMessage = '';
     state.currentFiles = (assets.files ?? []).filter(isMediaKind);
-    if (state.project === pid) { renderMasonry(); updateOptionsBar(); updateSelectionUI(); }
+    if (state.project === pid) { renderMasonry(); }
     return;
   }
   state.filesLoading = true;
   state.filesMessage = '';
   state.currentFiles = [];
-  if (state.project === pid) { renderMasonry(); updateOptionsBar(); }
+  if (state.project === pid) { renderMasonry(); }
   const api = getApi();
   let files: MediaFile[] = [];
   if (api && typeof api.listFolderAssets === 'function') {
@@ -2713,8 +2233,6 @@ async function loadCurrentFolderFiles(pid: string): Promise<void> {
   state.filesLoading = false;
   state.currentFiles = (files ?? []).filter(isMediaKind);
   renderMasonry();
-  updateOptionsBar();
-  updateSelectionUI();
 }
 
 async function openProjectAssets(pid: string, force = false, token?: number): Promise<void> {
@@ -2754,9 +2272,21 @@ const assetThumbPending = new Set<string>();
 const assetThumbQueue: string[] = [];
 let assetThumbActive = 0;
 const ASSET_THUMB_CONCURRENCY = 3;
+// 512px 缩略图是 data URL，长期驻留内存可观；只保留最近用到的 160 张（含失败占位），旧的按 LRU 淘汰。
+const ASSET_THUMB_CACHE_MAX = 160;
+
+function rememberAssetThumb(path: string, value: string | null): void {
+  if (assetThumbCache.has(path)) assetThumbCache.delete(path);
+  assetThumbCache.set(path, value);
+  while (assetThumbCache.size > ASSET_THUMB_CACHE_MAX) {
+    const oldest = assetThumbCache.keys().next().value;
+    if (oldest === undefined) break;
+    assetThumbCache.delete(oldest);
+  }
+}
 
 function applyAssetThumb(path: string, dataUrl: string): void {
-  assetThumbCache.set(path, dataUrl);
+  rememberAssetThumb(path, dataUrl);
   document.querySelectorAll<HTMLElement>('.asset-card').forEach((card) => {
     if (card.dataset.path !== path) return;
     const img = card.querySelector<HTMLImageElement>('.asset-thumb-img');
@@ -2783,9 +2313,9 @@ async function pumpAssetThumbQueue(): Promise<void> {
         const res = api && typeof api.getAssetThumbnail === 'function' ? await api.getAssetThumbnail(path) : null;
         const dataUrl = res && res.ok && typeof res.dataUrl === 'string' && res.dataUrl.startsWith('data:image/') ? res.dataUrl : '';
         if (dataUrl) applyAssetThumb(path, dataUrl);
-        else assetThumbCache.set(path, null);
+        else rememberAssetThumb(path, null);
       } catch {
-        assetThumbCache.set(path, null);
+        rememberAssetThumb(path, null);
       } finally {
         assetThumbPending.delete(path);
         assetThumbActive -= 1;
@@ -2799,7 +2329,7 @@ function requestAssetThumb(path: string): void {
   if (!path || assetThumbCache.has(path) || assetThumbPending.has(path)) return;
   const api = getApi();
   if (!api || typeof api.getAssetThumbnail !== 'function') {
-    assetThumbCache.set(path, null);
+    rememberAssetThumb(path, null);
     return;
   }
   assetThumbPending.add(path);
@@ -2967,26 +2497,28 @@ function renderMasonry(): void {
   const assets = state.assetsCache[state.project];
   if (!assets) {
     masonry.innerHTML = '<div class="wf-empty" style="column-span:all">正在加载…</div>';
+    updateSelectionStatus([]);
     return;
   }
   if (!assets.exists) {
     masonry.innerHTML = `<div class="wf-empty" style="column-span:all">${esc(assets.message || '未找到输出目录')}</div>`;
+    updateSelectionStatus([]);
     return;
   }
   if (state.filesLoading) {
     masonry.innerHTML = '<div class="wf-empty" style="column-span:all">正在读取…</div>';
+    updateSelectionStatus([]);
     return;
   }
   if (state.filesMessage) {
     masonry.innerHTML = `<div class="wf-empty" style="column-span:all">${esc(state.filesMessage)}</div>`;
+    updateSelectionStatus([]);
     return;
   }
-  const demoBanner = assets.demo
-    ? `<div class="demo-banner" role="note"><b>示例内容</b><span>当前未连接本机资源目录，以下卡片为仓库自带的合成示例；在「项目设置」中填写资源目录后将显示本机资源。</span></div>`
-    : '';
   const visible = visibleMediaFiles();
   if (visible.length === 0) {
-    masonry.innerHTML = demoBanner + '<div class="wf-empty" style="column-span:all">此文件夹暂无支持展示的资源</div>';
+    masonry.innerHTML = '<div class="wf-empty" style="column-span:all">此文件夹暂无支持展示的资源</div>';
+    updateSelectionStatus(visible);
     return;
   }
   const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
@@ -3000,8 +2532,10 @@ function renderMasonry(): void {
         <button class="btn compact" type="button" data-action="page-next"${state.page >= pageCount - 1 ? ' disabled' : ''}>下一页 ›</button>
       </div>`
     : '';
-  masonry.innerHTML = demoBanner + pageItems.map(mediaCardHtml).join('') + pager;
+  masonry.innerHTML = pageItems.map(mediaCardHtml).join('') + pager;
   bindLazyImages(masonry);
+  // 新卡片已按当前选中态生成，只需刷新状态栏，不必再遍历卡片或重算可见列表。
+  updateSelectionStatus(visible);
   masonry.querySelectorAll<HTMLAudioElement>('audio.audio-el').forEach((a) => {
     a.addEventListener('loadedmetadata', () => {
       const adur = a.closest('.audio-card')?.querySelector('.adur');
@@ -3015,12 +2549,16 @@ function updateOptionsBar(): void {
   if (masonry) masonry.style.gridTemplateColumns = `repeat(${state.gridColumns}, minmax(0, 1fr))`;
 }
 
-function updateSelectionUI(): void {
-  const visible = visibleMediaFiles();
+function updateSelectionStatus(visible: MediaFile[]): void {
   const valid = new Set(visible.map((f) => f.path));
   const n = Array.from(state.selectedFiles).filter((path) => valid.has(path)).length;
   const statusSel = document.getElementById('statusSel');
   if (statusSel) statusSel.textContent = `${state.gridColumns} 列 · ${visible.length} 项 · 已选 ${n} 项`;
+}
+
+function updateSelectionUI(): void {
+  const visible = visibleMediaFiles();
+  updateSelectionStatus(visible);
   document.querySelectorAll<HTMLElement>('#masonry .card').forEach((card) => {
     const path = card.dataset.path ?? '';
     card.classList.toggle('sel', state.selectedFiles.has(path));
@@ -3154,7 +2692,6 @@ function navigateZoomImage(delta: number): void {
   if (targetPage !== state.page) {
     state.page = targetPage;
     renderMasonry();
-    updateSelectionUI();
   }
   const cards = Array.from(document.querySelectorAll<HTMLElement>('#masonry .card[data-kind="image"]'));
   const card = cards.find((c) => (c.dataset.path ?? '') === target.path) ?? null;
@@ -3258,7 +2795,6 @@ function navigateVideo(delta: number): void {
   if (targetPage !== state.page) {
     state.page = targetPage;
     renderMasonry();
-    updateSelectionUI();
   }
   const cards = Array.from(document.querySelectorAll<HTMLElement>('#masonry .card[data-kind="video"]'));
   const card = cards.find((c) => (c.dataset.path ?? '') === target.path) ?? null;
@@ -3425,12 +2961,11 @@ function toggleFavoritePath(path: string): boolean {
   const on = !state.favorites.has(path);
   if (on) state.favorites.add(path);
   else state.favorites.delete(path);
+  favoritesRev += 1;
   saveFavorites();
   updateFavoriteButtons(path);
   if (state.timeFilter === '收藏') {
     renderMasonry();
-    updateOptionsBar();
-    updateSelectionUI();
   }
   return on;
 }
@@ -3457,7 +2992,6 @@ function cleanupDragGhost(): void {
  * 工作流标签管理弹窗
  * ============================================================ */
 
-const TAG_DOTS = ['#8fb7ff', '#74d8a2', '#f8cb76', '#d6a3ff', '#f59ab0', '#9adbd8', '#c9c9c9', '#8f8f8f'];
 
 function applyColumnCollapse(): void {
   const ws = document.getElementById('workspace');
@@ -3467,48 +3001,6 @@ function applyColumnCollapse(): void {
   col3?.classList.toggle('collapsed', state.col3Collapsed);
 }
 
-async function refreshWorkflows(): Promise<void> {
-  const pid = state.wfProject;
-  const p = getProjectDef(pid) ?? PROJECTS['comfy-img'];
-  const showDemo = (): boolean => {
-    const demo = freshDemoWorkflows(p.id);
-    if (demo.length === 0) return false;
-    p.workflows = sortWorkflows(demo);
-    state.wfFilter[p.id] = null;
-    toast('当前显示合成示例工作流 · 在「项目设置」中填写项目路径后可刷新本机数据');
-    return true;
-  };
-  if (p.kind === 'workflows') {
-    const api = getApi();
-    if (api && typeof api.rescanWorkflows === 'function') {
-      try {
-        const rows = await api.rescanWorkflows(pid);
-        const list = Array.isArray(rows) ? rows : [];
-        if (list.length > 0) {
-          const old = new Map((p.workflows ?? []).map((w) => [w.file, w.tags]));
-          p.workflows = list.map((r) => ({
-            ...r,
-            tags: (old.get(r.file) && old.get(r.file)!.length ? old.get(r.file)! : ['未分类']),
-          }));
-          toast(`已刷新工作流：${list.length} 个`);
-        } else if (!(p.path.trim() === '' && showDemo())) {
-          p.workflows = [];
-          toast('未找到工作流目录或没有 json 文件');
-        }
-      } catch {
-        if (!(p.path.trim() === '' && showDemo())) toast('刷新工作流失败');
-      }
-    } else if (!(p.path.trim() === '' && showDemo())) {
-      toast('未连接主进程，无法刷新工作流');
-    }
-  } else if (p.kind === 'presets') {
-    toast('提示词预设为内置数据，已刷新');
-  } else {
-    toast('该项目没有工作流目录');
-  }
-  if (!state.col2Collapsed) renderCol2(true);
-}
-
 async function refreshCurrentAssets(): Promise<void> {
   const pid = state.project;
   delete state.assetsCache[pid];
@@ -3516,184 +3008,41 @@ async function refreshCurrentAssets(): Promise<void> {
   const tk = projectLoadToken;
   await openProjectAssets(pid, true, tk);
   if (state.project !== pid || tk !== projectLoadToken) return;
-  void refreshEmbedTags(pid);
-  void fetchTagDefs(true);
+  if (pid) {
+    void refreshEmbedTags(pid);
+    void fetchTagDefs();
+  }
   const assets = state.assetsCache[pid];
-  toast(assets?.demo
-    ? '当前为合成示例内容 · 在「项目设置」中填写资源目录后显示本机资源'
-    : (assets && assets.exists ? '已刷新资源' : (assets?.message || '资源目录不存在')));
-}
-
-function currentProject(): ProjectDef {
-  return getAssetDef(state.project) ?? PROJECTS['comfy-img'];
-}
-
-function currentWfProject(): ProjectDef {
-  return getProjectDef(state.wfProject) ?? PROJECTS['comfy-img'];
-}
-
-function openWfTagModal(): void {
-  const p = currentWfProject();
-  if (p.kind !== 'workflows') return;
-  state.wfTagModalProject = p.id;
-  renderWfTagModal();
-  const modal = document.getElementById('wfTagModal');
-  if (!modal) return;
-  modal.hidden = false;
-  const input = document.getElementById('wfNewTag') as HTMLInputElement | null;
-  if (input) {
-    input.value = '';
-    input.focus();
-  }
-}
-
-function closeWfTagModal(): void {
-  const modal = document.getElementById('wfTagModal');
-  if (modal) modal.hidden = true;
-  state.wfTagModalProject = null;
-}
-
-function renderWfTagModal(): void {
-  const list = document.getElementById('wfTagManageList');
-  if (!list) return;
-  const pid = state.wfTagModalProject;
-  const p = pid ? PROJECTS[pid] : null;
-  if (!p || !p.workflows) {
-    list.innerHTML = '';
-    return;
-  }
-  const tagSet = getTagSet(p);
-  if (tagSet.length === 0) {
-    list.innerHTML = '<div class="wf-empty">还没有标签，可在下方新建</div>';
-    return;
-  }
-  list.innerHTML = orderTags(tagSet).map((tag, i) => {
-    const count = p.workflows!.filter((w) => w.tags.includes(tag)).length;
-    const color = TAG_DOTS[i % TAG_DOTS.length];
-    return `<div class="tag-manage-row">
-      <span class="dotc" style="background:${color}"></span>
-      <span>${esc(tag)}</span>
-      <small>${count} 个工作流</small>
-      <button class="tm-del" type="button" title="删除标签" aria-label="删除标签 ${esc(tag)}" data-tag="${esc(tag)}">×</button>
-    </div>`;
-  }).join('');
-}
-
-function addWfTag(): void {
-  const pid = state.wfTagModalProject;
-  const p = pid ? PROJECTS[pid] : null;
-  const input = document.getElementById('wfNewTag') as HTMLInputElement | null;
-  if (!p || !p.workflows || !input) return;
-  const name = input.value.trim();
-  if (!name) {
-    input.focus();
-    return;
-  }
-  const tagSet = getTagSet(p);
-  if (tagSet.includes(name)) {
-    toast(`标签已存在：${name}`);
-    return;
-  }
-  saveTagSet(p, [...tagSet, name]);
-  input.value = '';
-  renderWfTagModal();
-  if (state.wfProject === p.id) renderCol2(true);
-  toast(`已新建标签：${name}`);
-}
-
-function deleteWfTag(tag: string): void {
-  const pid = state.wfTagModalProject;
-  const p = pid ? PROJECTS[pid] : null;
-  if (!p || !p.workflows) return;
-  const tagSet = getTagSet(p);
-  if (!tagSet.includes(tag)) return;
-  saveTagSet(p, tagSet.filter((t) => t !== tag));
-  if (state.wfFilter[p.id] === tag) state.wfFilter[p.id] = null;
-  renderWfTagModal();
-  if (state.wfProject === p.id) renderCol2(true);
-  toast(`已删除标签：${tag}`);
+  toast(assets && assets.exists ? '已刷新资源' : (assets?.message || '资源目录不存在'));
 }
 
 /* ============================================================
- * 媒体标签新建弹窗
- * ============================================================ */
-
-/* ============================================================
- * 动作：打开界面 / 复制 / 启停提示
+ * 动作：启动自定义项目
  * ============================================================ */
 
 async function openUiAction(): Promise<void> {
-  const p = currentWfProject();
+  const p = getProjectDef(state.wfProject);
+  if (!p) {
+    toast('还没有项目，请在「项目设置」中点击 ＋ 添加');
+    return;
+  }
   if (!hasLaunchConfig(p)) {
     toast('尚未配置启动路径或脚本，请在「项目设置」中填写');
     return;
   }
-  if (p.kind === 'custom') {
-    const api = getApi();
-    if (!api || typeof api.supervisorAction !== 'function') {
-      toast('未连接主进程，无法启动项目');
-      return;
-    }
-    try {
-      const res = await api.supervisorAction(p.id, 'start');
-      toast(res.message || (res.ok ? `已启动 ${p.title}` : '启动失败'));
-      await probeOneProject(p.id);
-    } catch {
-      toast(`启动失败：${p.title}`);
-    }
+  const api = getApi();
+  if (!api || typeof api.supervisorAction !== 'function') {
+    toast('未连接主进程，无法启动项目');
     return;
   }
-  if (p.id === 'comfy-img') {
-    if (p.railOn) {
-      toast('ComfyUI 已在运行');
-      return;
-    }
-    const api = getApi();
-    if (!api || typeof api.supervisorAction !== 'function') {
-      toast('未连接主进程，无法启动 ComfyUI');
-      return;
-    }
-    try {
-      const res = await api.supervisorAction('comfy-img', 'start');
-      toast(res.message || `启动 ComfyUI 并载入工作流：${getDefaultWorkflow(p)}`);
-      await probeOneProject('comfy-img');
-    } catch {
-      toast('启动 ComfyUI 失败');
-    }
-    return;
-  }
-  if (p.kind === 'workflows' && p.workflows) {
-    const def = getDefaultWorkflow(p);
-    toast(`打开 ${p.title} · 载入工作流：${def || '（未选择）'}（supervisor 待接入）`);
-  } else if (p.kind === 'presets') {
-    toast(`打开界面（${p.title}，supervisor 待接入）`);
-  } else if (p.kind === 'llama') {
-    toast('启动 llama.cpp 服务（supervisor 待接入）');
-  } else {
-    toast('启动 Docker Desktop（外部引擎，supervisor 待接入）');
+  try {
+    const res = await api.supervisorAction(p.id, 'start');
+    toast(res.message || (res.ok ? `已启动 ${p.title}` : '启动失败'));
+    await probeOneProject(p.id);
+  } catch {
+    toast(`启动失败：${p.title}`);
   }
 }
-
-function copyWorkflowName(name: string): void {
-  const report = (): void => toast(`已复制名称：${name}`);
-  const api = (window as unknown as { api?: { copyText?: (t: string) => Promise<boolean> } }).api;
-  const fallback = (): void => {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      navigator.clipboard.writeText(name).then(report).catch(() => toast('复制失败：剪贴板不可用'));
-    } else {
-      toast('复制失败：剪贴板不可用');
-    }
-  };
-  if (api && typeof api.copyText === 'function') {
-    Promise.resolve(api.copyText(name)).then((ok) => {
-      if (ok === false) fallback();
-      else report();
-    }).catch(fallback);
-  } else {
-    fallback();
-  }
-}
-
 /* ============================================================
  * Embedding 索引状态
  * ============================================================ */
@@ -3732,6 +3081,7 @@ async function refreshEmbedStatus(): Promise<void> {
     if (sub) sub.textContent = '未连接主进程';
     const count = document.getElementById('embedCount');
     if (count) count.textContent = '';
+    stopEmbedPolling();
     return;
   }
   try {
@@ -3740,6 +3090,7 @@ async function refreshEmbedStatus(): Promise<void> {
     state.embedState = st.state;
     state.embedIndexed = Number(st.indexed) || 0;
     state.embedTotal = Number(st.total) || 0;
+    if (st.state === 'idle' || st.state === 'done' || st.state === 'error') embedPollUntil = 0;
     setEmbedView(st.state, Number(st.indexed) || 0, Number(st.total) || 0, st.message);
     const sig = `${st.state}:${st.indexed}:${st.total}`;
     const enteredDone = st.state === 'done' && prevState !== 'done';
@@ -3747,7 +3098,9 @@ async function refreshEmbedStatus(): Promise<void> {
       lastEmbedSig = sig;
       // 后台索引期间每个文件完成都会让 indexed 变化：只刷新进度控件，不碰标签面板和资源网格。
       if (st.state !== 'running') {
-        await refreshEmbedTags(state.project, { silent: st.state === 'paused' });
+        if (state.project) {
+          await refreshEmbedTags(state.project, { silent: st.state === 'paused' });
+        }
         if (enteredDone) {
           await fetchTagDefs(true);
           if (isTagDefsModalOpen()) renderTagDefsList();
@@ -3758,9 +3111,32 @@ async function refreshEmbedStatus(): Promise<void> {
   } catch {
     /* 保留上次状态 */
   }
+  scheduleEmbedPoll();
 }
 
 let lastEmbedSig = '';
+const EMBED_POLL_MS = 1500;
+let embedTimer: number | undefined;
+// 暂停后点「启动」时 worker 可能需要片刻才把进度写回 running；给恢复操作留一段轮询窗口。
+let embedPollUntil = 0;
+
+function stopEmbedPolling(): void {
+  if (embedTimer !== undefined) {
+    window.clearTimeout(embedTimer);
+    embedTimer = undefined;
+  }
+}
+
+/** 只有索引 worker 处于 running 且窗口可见时才轮询；空闲/暂停/完成后自动停表。 */
+function scheduleEmbedPoll(): void {
+  stopEmbedPolling();
+  const active = state.embedState === 'running' || Date.now() < embedPollUntil;
+  if (!active || document.visibilityState !== 'visible') return;
+  embedTimer = window.setTimeout(() => {
+    embedTimer = undefined;
+    void refreshEmbedStatus();
+  }, EMBED_POLL_MS);
+}
 
 async function embedControl(kind: 'start' | 'pause'): Promise<void> {
   const api = getApi();
@@ -3773,22 +3149,23 @@ async function embedControl(kind: 'start' | 'pause'): Promise<void> {
       ? (typeof api.embedStart === 'function' ? await api.embedStart() : { ok: false, message: '启动索引不可用' })
       : (typeof api.embedPause === 'function' ? await api.embedPause() : { ok: false, message: '暂停索引不可用' });
     toast(res.message || (res.ok ? (kind === 'start' ? '已开始索引' : '已暂停索引') : '操作失败'));
+    if (res.ok) embedPollUntil = kind === 'start' ? Date.now() + 30000 : 0;
     await refreshEmbedStatus();
   } catch {
     toast('索引操作失败');
   }
 }
 
-let embedTimer: number | undefined;
-
 function startEmbedPolling(): void {
   void refreshEmbedStatus();
-  window.clearInterval(embedTimer);
-  embedTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible') void refreshEmbedStatus();
-  }, 1500);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') void refreshEmbedStatus();
+    if (document.visibilityState === 'visible') {
+      void refreshEmbedStatus();
+      scheduleRunningPoll();
+    } else {
+      stopEmbedPolling();
+      stopRunningPoll();
+    }
   });
 }
 
@@ -3798,10 +3175,6 @@ function startEmbedPolling(): void {
 
 async function openAssetExternally(path: string): Promise<void> {
   if (!path) return;
-  if (isDemoFilePath(path)) {
-    toast('示例条目仅用于界面展示，没有对应的本机文件');
-    return;
-  }
   const api = getApi();
   if (!api || typeof api.openAssetPath !== 'function') {
     toast('未连接主进程，无法用系统默认应用打开');
@@ -3867,19 +3240,6 @@ function handleClick(e: MouseEvent): void {
     return;
   }
 
-  /* ---- 弹窗 backdrop ---- */
-  if (target.id === 'wfTagModal') {
-    closeWfTagModal();
-    return;
-  }
-  if (target.closest('#wfTagClose') || target.closest('#wfTagDone')) {
-    closeWfTagModal();
-    return;
-  }
-  if (target.closest('#wfAddTag')) {
-    addWfTag();
-    return;
-  }
   /* ---- 媒体标签定义弹窗 / 重新打标 ---- */
   const tagDefDel = target.closest<HTMLElement>('[data-action="tag-def-del"]');
   if (tagDefDel) {
@@ -3943,12 +3303,6 @@ function handleClick(e: MouseEvent): void {
     void retagCurrentProject();
     return;
   }
-  const tmDel = target.closest<HTMLElement>('.tm-del');
-  if (tmDel) {
-    const tag = tmDel.dataset.tag ?? '';
-    if (tag) deleteWfTag(tag);
-    return;
-  }
   if (target.closest('#embedStartBtn')) {
     void embedControl('start');
     return;
@@ -3987,57 +3341,6 @@ function handleClick(e: MouseEvent): void {
     const name = folderBtn.dataset.folderName ?? (path === '' ? '根目录' : path);
     if (path === currentFolderPath(state.project) && folderBtn.classList.contains('sel')) return;
     void selectFolder(state.project, path, name);
-    return;
-  }
-
-  /* ---- 工作流复制 ---- */
-  const wfCopy = target.closest<HTMLElement>('.wf-copy[data-action="wf-copy"]');
-  if (wfCopy) {
-    e.preventDefault();
-    e.stopPropagation();
-    const file = wfCopy.dataset.file ?? '';
-    if (file) copyWorkflowName(file);
-    return;
-  }
-
-  /* ---- 工作流筛选 chips ---- */
-  const wfFilter = target.closest<HTMLElement>('[data-action="wf-filter"]');
-  if (wfFilter) {
-    const tag = wfFilter.dataset.tag ?? '';
-    state.wfFilter[state.wfProject] = tag === '' ? null : tag;
-    renderCol2(false);
-    return;
-  }
-
-  /* ---- 管理标签按钮 ---- */
-  if (target.closest('#wfManageTags') || target.closest('[data-action="wf-manage-tags"]')) {
-    openWfTagModal();
-    return;
-  }
-
-  /* ---- 工作流行 = 启动默认工作流 ---- */
-  const wfRow = target.closest<HTMLElement>('.wf-list .wf-row[data-file]');
-  if (wfRow && !wfRow.dataset.action) {
-    const file = wfRow.dataset.file ?? '';
-    const p = currentWfProject();
-    if (file && p.workflows) {
-      setDefaultWorkflow(p, file);
-      renderCol2(true);
-    }
-    return;
-  }
-
-  /* ---- 预设点击 ---- */
-  const presetEl = target.closest<HTMLElement>('[data-action="preset"]');
-  if (presetEl) {
-    const p = currentWfProject();
-    const idx = Number(presetEl.dataset.presetIdx);
-    const preset = p.presets?.[idx];
-    if (preset) {
-      state.presetSel[p.id] = idx;
-      renderCol2(true);
-      toast(`已填入提示词预设：${preset.title}`);
-    }
     return;
   }
 
@@ -4121,14 +3424,15 @@ function handleClick(e: MouseEvent): void {
   if (action === 'open-ui') {
     void openUiAction();
   } else if (action === 'logs') {
-    toast(`查看日志（${currentWfProject().title} supervisor 待接入）`);
+    const p = getProjectDef(state.wfProject);
+    toast(p ? `查看日志（${p.title} supervisor 待接入）` : '还没有项目');
   } else if (action === 'open-dir') {
-    const targetPath = currentWfProject().path.trim();
+    const targetPath = getProjectDef(state.wfProject)?.path.trim() ?? '';
     toast(targetPath ? `打开目录：${targetPath}（待接入）` : '尚未配置项目目录，请在「项目设置」中填写');
   } else if (action === 'stop') {
     void stopCurrentProject();
   } else if (action === 'refresh-wf') {
-    void refreshWorkflows();
+    toast('自定义项目没有工作流目录');
   } else if (action === 'refresh-assets') {
     void refreshCurrentAssets();
   } else if (action === 'add-custom-resource') {
@@ -4165,10 +3469,20 @@ function handleClick(e: MouseEvent): void {
     state.col2Collapsed = false;
     renderRail();
     renderCol2(false);
+    void loadEmbedSettings();
   } else if (action === 'project-save') {
     void persistProjectRow(actionEl.dataset.id ?? '');
   } else if (action === 'project-add') {
     void addProjectFromForm();
+  } else if (action === 'project-add-open') {
+    state.projectAddOpen = true;
+    renderCol2(true);
+    document.querySelector<HTMLInputElement>('#psAddForm [data-add-field="shortName"]')?.focus();
+  } else if (action === 'project-add-cancel') {
+    state.projectAddOpen = false;
+    renderCol2(true);
+  } else if (action === 'embed-settings-save') {
+    void saveEmbedSettingsFromForm();
   } else if (action === 'project-toggle-hidden') {
     void toggleProjectHiddenAction(actionEl.dataset.id ?? '');
   } else if (action === 'project-delete') {
@@ -4184,35 +3498,6 @@ function handleClick(e: MouseEvent): void {
   } else if (action === 'toggle-col3') {
     state.col3Collapsed = !state.col3Collapsed;
     applyColumnCollapse();
-  } else if (action === 'start-llama') {
-    const { model, script, port } = actionEl.dataset;
-    if (!model || !script || !port) { toast('尚未配置模型启动脚本，请在「项目设置」中填写'); return; }
-    const api = getApi();
-    if (!api || typeof api.supervisorAction !== 'function') { toast('未连接主进程，无法启动'); return; }
-    void (async () => {
-      try {
-        const res = await api.supervisorAction!('llama', 'start', { script: script ?? '', port: port ?? '', model: model ?? '' });
-        toast(res.message || (res.ok ? `已启动 ${model ?? ''}` : '启动失败'));
-        if (res.ok) {
-          state.llamaScript = script ?? '';
-          lsSet('lrc.llamaScript', state.llamaScript);
-        }
-        await probeOneProject('llama');
-      } catch { toast('启动 llama.cpp 失败'); }
-    })();
-  } else if (action === 'stop-llama') {
-    const api = getApi();
-    if (!api || typeof api.supervisorAction !== 'function') { toast('未连接主进程，无法停止'); return; }
-    void (async () => {
-      try {
-        const res = await api.supervisorAction!('llama', 'stop');
-        toast(res.message || (res.ok ? '已停止' : '停止失败'));
-        await probeOneProject('llama');
-      } catch { toast('停止 llama.cpp 失败'); }
-    })();
-  } else if (action === 'start-compose') {
-    const name = actionEl.dataset.name ?? '';
-    toast(`启动 Compose 项「${name}」（supervisor 待接入）`);
   } else if (action === 'reclassify') {
     toast('自动分类待接入：需加载 EmbeddingGemma 2 图像/音频编码器');
   } else if (action === 'sort') {
@@ -4261,8 +3546,6 @@ function handleClick(e: MouseEvent): void {
       closeAppMenu();
       toast(`菜单「${menuName}」待接入`);
     }
-  } else if (action === 'preset') {
-    // handled above
   }
 }
 
@@ -4276,8 +3559,6 @@ function handleMediaTagClick(e: MouseEvent): void {
     state.page = 0;
     renderMediaTags();
     renderMasonry();
-    updateOptionsBar();
-    updateSelectionUI();
     return;
   }
   const timeChip = target.closest<HTMLElement>('[data-time]');
@@ -4289,8 +3570,6 @@ function handleMediaTagClick(e: MouseEvent): void {
       c.classList.toggle('on', c.dataset.time === state.timeFilter);
     });
     renderMasonry();
-    updateOptionsBar();
-    updateSelectionUI();
   }
 }
 
@@ -4492,8 +3771,6 @@ function handleKeydown(e: KeyboardEvent): void {
     if (document.body.classList.contains('zoom-open')) {
       closeZoom();
     }
-    const wfModal = document.getElementById('wfTagModal');
-    if (wfModal && !(wfModal as HTMLElement).hidden) closeWfTagModal();
     if (isTagDefModalOpen()) closeTagDefModal();
     if (isTagDefsModalOpen()) closeTagDefsModal();
     closeCustomResModal();
@@ -4558,18 +3835,12 @@ function init(): void {
   renderMediaTags();
   renderFolders();
   renderMasonry();
-  updateOptionsBar();
-  updateSelectionUI();
   updateRuntimeStatus();
   startEmbedPolling();
-  void probeAllProjects();
-  void fetchTagDefs(true);
   void loadCustomResources();
   void loadProjectConfig();
-  void loadAgentConfig();
-  window.setInterval(() => { if (document.visibilityState === 'visible') void pollRunningProjects(); }, 2500);
-  void openProjectAssets('comfy-img');
-  void refreshEmbedTags('comfy-img');
+  void openProjectAssets(state.project);
+  // Agent 面板与嵌入模型路径只在打开对应设置页时加载，减少启动期 IPC 与文件读取。
 
   const titlebar = document.querySelector<HTMLElement>('.titlebar');
   titlebar?.addEventListener('dblclick', (e) => {
@@ -4584,27 +3855,15 @@ function init(): void {
       state.search = search.value;
       state.page = 0;
       renderMasonry();
-      updateOptionsBar();
-      updateSelectionUI();
     });
   }
 
-  const wfNewTag = document.getElementById('wfNewTag') as HTMLInputElement | null;
   const tagDefGroup = document.getElementById('tagDefGroup') as HTMLSelectElement | null;
   if (tagDefGroup) {
     tagDefGroup.addEventListener('change', () => {
       populateTagDimensionOptions(tagDefGroup.value === 'audio' ? 'audio' : 'visual');
     });
   }
-  if (wfNewTag) {
-    wfNewTag.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        addWfTag();
-      }
-    });
-  }
-
   document.addEventListener('click', (e) => {
     handleClick(e);
     handleMediaTagClick(e);
@@ -4719,11 +3978,6 @@ function init(): void {
     if (!cardEl) return;
     const path = cardEl.dataset.path ?? '';
     if (!path) return;
-    if (isDemoFilePath(path)) {
-      // 示例卡片没有本机文件，不进入系统文件拖拽。
-      e.preventDefault();
-      return;
-    }
     // 阻止 Chromium 自己的 HTML5 拖拽与主进程 startDrag 争抢系统拖放会话
     e.preventDefault();
     longPressFired = false;

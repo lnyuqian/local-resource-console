@@ -45,14 +45,15 @@ node agent/lrc-agent.mjs mcp
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `list_projects` | 列出项目 id、名称、运行状态、启动脚本/路径与资源根目录 | `include_hidden?`（默认 `true`） |
-| `project_control` | 只探测状态，或启动/停止项目 | `project`（id 或显示名）、`action: "status" \| "start" \| "stop"` |
+| `list_projects` | 列出项目 id、简称（`name`）、项目名（`projectName`）、运行状态、启动脚本/路径与资源根目录；只包含用户在「项目设置」里添加的项目 | `include_hidden?`（默认 `true`） |
+| `project_control` | 只探测状态，或启动/停止项目 | 仅 `project`（id、简称或项目名）、`action: "status" \| "start" \| "stop"` |
 | `search_tags` | 搜索标签，返回标签名、计数与项目分布 | `query?`、`project?`、`limit?` |
 | `find_resources` | 按标签和/或文件名关键词查找真实资源 | `project?`、`tags?`、`query?`、`match?`、`kind?`、`limit?`、`offset?` |
 
 补充说明：
 
 - `search_tags` 与 `find_resources` 的 `project` 均可传项目 id 或显示名；省略时覆盖所有未隐藏项目。
+- `project_control` 是通用入口，不区分项目类型；没有旧版内置项目的专用调用方式，也不接受 `script`、`port`、`model`、`payload` 等覆盖参数（MCP 工具返回 `isError`，本地桥返回 `400 UNSUPPORTED_FIELDS`）。启动入口与工作目录只取「项目设置」里保存的启动脚本与启动路径。
 - `find_resources` 的 `tags` 是字符串数组，可省略 `#`；`match` 为 `all`（默认，全部命中）或 `any`；`query` 匹配文件名/相对路径/标签中的文本词。
 - `find_resources` 的 `kind` 可取 `image`、`video`、`audio`、`design`、`model`、`file`；`limit` 为每页条数（1–100，默认 20），`offset` 为分页偏移。
 - 资源结果包含 `projectId`、`projectName`、`name`、`relativePath`、`path`、`fileUrl`、`kind`、`size`、`mtime`、`tags` 等字段。`path` 指向已确认存在且位于项目资源根内的文件，可直接交给文件读取工具。
@@ -75,7 +76,7 @@ node agent/lrc-agent.mjs health --json
 ```
 
 - `projects` 默认列出隐藏项目并标记；`--visible` 只列未隐藏项目。
-- `status`、`start`、`stop` 的项目参数支持 id 或显示名。
+- `status`、`start`、`stop` 的项目参数支持 id、简称或项目名；只使用应用里已保存的启动脚本/路径，不接受 `--script`、`--port`、`--model` 等命令行覆盖参数（未知选项会报错退出且不会启动项目）。
 - `tags` 支持位置参数关键词，或 `--project`、`--limit`、`--json`。
 - `search` 支持重复 `--tag`、`--project`、`--query` 或位置参数文本、`--any`、`--kind`、`--limit`、`--offset`、`--json`。
 - 各数据命令加 `--json` 可输出机器可读结果。MCP 与 CLI 共用同一个本地桥，不各写一套启停或检索逻辑。
@@ -111,7 +112,7 @@ CLI 或 MCP 客户端首次调用时，若本地桥不存在或健康检查失�
 
 - 三个开关都在本地桥的请求入口实时校验：关闭 MCP 不影响 CLI；关闭 CLI 不影响 MCP；关闭「标签资源检索」只拒绝 `search_tags` 与 `find_resources`，项目工具仍可用（前提是对应客户端开关已打开）。
 - 被关闭或鉴权失败时，CLI 输出错误并返回非零退出码；MCP 在工具结果中返回 `isError: true` 与原因。
-- `project_control` 只接受已在应用中配置的项目和 `status`、`start`、`stop` 三种动作，不接收任意 shell 命令。启动脚本及参数来自用户在项目设置中填写的内容。
+- `project_control` 只接受已在应用中配置的项目和 `status`、`start`、`stop` 三种动作，请求体只允许项目标识与 `action` 字段，不接收任意 shell 命令、脚本覆盖、端口或模型参数；启动入口来自用户在项目设置中填写的启动脚本或启动路径。
 - 标签检索只读取用户已经为项目生成的索引。没有模型、未生成索引或索引为空时，不会凭空返回资源。
 - `find_resources` 会解析索引中的相对路径，仅返回仍真实存在且位于配置资源根内的普通文件；指向已删除或移出根目录的过期条目会被跳过，因此索引条数可能多于可找到的资源数。
 - 查询结果包含本机绝对路径，会提供给连接的 MCP 客户端或本机 CLI。请只启用可信接入，并在不需要时关闭开关。

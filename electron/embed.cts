@@ -30,14 +30,68 @@ export interface EmbedTagsResult {
   byPath: Record<string, string[]>;
 }
 
+/** 应用设置里的嵌入模型配置（写在 userData/embed-settings.json，不入库） */
+export interface EmbedSettings {
+  modelPath: string;
+}
+
+export function embedSettingsFile(): string {
+  return path.join(app.getPath('userData'), 'embed-settings.json');
+}
+
+export function readEmbedSettings(): EmbedSettings {
+  try {
+    const raw = JSON.parse(fs.readFileSync(embedSettingsFile(), 'utf8')) as Record<string, unknown>;
+    if (raw && typeof raw === 'object' && typeof raw.modelPath === 'string') {
+      return { modelPath: raw.modelPath.trim() };
+    }
+  } catch {
+    /* 文件不存在或损坏：未配置 */
+  }
+  return { modelPath: '' };
+}
+
+export function getEmbedSettings(): { ok: boolean; settings: EmbedSettings } {
+  return { ok: true, settings: readEmbedSettings() };
+}
+
+/** 保存「设置 → 嵌入模型路径」；传空字符串表示清除设置 */
+export function saveEmbedSettings(patch: { modelPath?: unknown }): { ok: boolean; message?: string; settings?: EmbedSettings } {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return { ok: false, message: '设置格式无效' };
+  const raw = typeof patch.modelPath === 'string' ? patch.modelPath.trim().replace(/^["']+|["']+$/g, '').trim() : '';
+  let modelPath = '';
+  if (raw) {
+    try {
+      modelPath = path.resolve(raw);
+    } catch {
+      modelPath = raw;
+    }
+    let isDir = false;
+    try {
+      isDir = fs.statSync(modelPath).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) return { ok: false, message: `模型目录不存在或不是文件夹：${raw}` };
+  }
+  const settings: EmbedSettings = { modelPath };
+  try {
+    fs.mkdirSync(path.dirname(embedSettingsFile()), { recursive: true });
+    fs.writeFileSync(embedSettingsFile(), JSON.stringify(settings, null, 2), 'utf8');
+  } catch (err) {
+    return { ok: false, message: `保存嵌入模型设置失败：${String(err).slice(0, 160)}` };
+  }
+  return { ok: true, message: modelPath ? '已保存嵌入模型路径' : '已清除嵌入模型路径', settings };
+}
+
 /** 索引 worker 使用的 Python：优先环境变量 LRC_PYTHON，否则 PATH 中的 python */
 function resolvePython(): string {
   return (process.env.LRC_PYTHON || '').trim() || 'python';
 }
 
-/** 本地 Embedding 模型目录：由环境变量 LRC_EMBED_MODEL 提供，默认留空 */
+/** 本地 Embedding 模型目录：优先用「设置」里保存的路径，未保存时回退环境变量 LRC_EMBED_MODEL */
 function resolveModelDir(): string {
-  return (process.env.LRC_EMBED_MODEL || '').trim();
+  return readEmbedSettings().modelPath || (process.env.LRC_EMBED_MODEL || '').trim();
 }
 
 /** 由当前已配置的根目录动态构造 worker 的 --roots 参数（id=path;...） */
@@ -49,15 +103,15 @@ function buildRootsArg(): string {
 function resolveConfiguredModel(): { ok: boolean; dir: string; message?: string } {
   const dir = resolveModelDir();
   if (!dir) {
-    return { ok: false, dir: '', message: '未配置嵌入模型目录，请设置环境变量 LRC_EMBED_MODEL 后重试' };
+    return { ok: false, dir: '', message: '未配置嵌入模型目录，请在「项目设置 → 嵌入模型」中填写模型文件夹路径后重试' };
   }
   if (path.isAbsolute(dir)) {
     try {
       if (!fs.statSync(dir).isDirectory()) {
-        return { ok: false, dir, message: `嵌入模型路径不是目录：${dir}（请检查环境变量 LRC_EMBED_MODEL）` };
+        return { ok: false, dir, message: `嵌入模型路径不是目录：${dir}（请检查「项目设置 → 嵌入模型」）` };
       }
     } catch {
-      return { ok: false, dir, message: `嵌入模型目录不存在：${dir}（请检查环境变量 LRC_EMBED_MODEL）` };
+      return { ok: false, dir, message: `嵌入模型目录不存在：${dir}（请检查「项目设置 → 嵌入模型」）` };
     }
   }
   return { ok: true, dir };
@@ -226,6 +280,15 @@ export function embedStart(): EmbedResult {
     }
 
     ensureTagDefs();
+    // 先写入 running 初始进度：旧版只有 worker 首次落盘后界面才看到运行中，
+    // 这里能让自适应轮询立即进入“运行中”，并覆盖上一次残留的 done/error 状态。
+    try {
+      fs.writeFileSync(progressFile(), JSON.stringify({
+        state: 'running', indexed: 0, total: 0, message: '正在启动索引…', updatedAt: new Date().toISOString(),
+      }, null, 2), 'utf8');
+    } catch {
+      /* best effort */
+    }
     const rootsArg = buildRootsArg();
     const args = [
       workerScript,

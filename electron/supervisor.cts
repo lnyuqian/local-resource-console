@@ -480,7 +480,7 @@ async function stopConfiguredProject(
  * 启停动作
  * ============================================================ */
 
-async function startProject(pid: string, _payload?: { script?: string; port?: string; model?: string }): Promise<SupervisorResult> {
+async function startProject(pid: string): Promise<SupervisorResult> {
   const override = getLaunchOverride(pid);
   if (!override) {
     return { ok: false, message: '尚未配置启动脚本，请在项目设置中填写启动脚本' };
@@ -500,13 +500,12 @@ async function stopProject(pid: string): Promise<SupervisorResult> {
 export async function supervisorAction(
   projectId: unknown,
   action: unknown,
-  payload?: { script?: string; port?: string; model?: string },
 ): Promise<SupervisorResult> {
   const pid = String(projectId ?? '');
   const act = action === 'stop' ? 'stop' : action === 'start' ? 'start' : null;
   if (!act) return { ok: false, message: '未知动作（仅支持 start / stop）' };
   try {
-    return act === 'start' ? await startProject(pid, payload) : await stopProject(pid);
+    return act === 'start' ? await startProject(pid) : await stopProject(pid);
   } catch (err) {
     return { ok: false, message: `操作失败：${String(err)}` };
   }

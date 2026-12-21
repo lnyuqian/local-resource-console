@@ -14,14 +14,13 @@ import {
   listFolderAssets,
   listProjectAssets,
   openAssetPath,
-  saveBuiltinProjectSettings,
   setProjectPath,
   updateProjectSettings,
   updateCustomResource,
 } from './assets.cjs';
 import { probeProject, supervisorAction } from './supervisor.cjs';
 import { rescanWorkflows } from './workflows.cjs';
-import { embedPause, embedRetag, embedStart, embedStatus, embedTags, ensureTagDefs, tagDeleteDef, tagSaveDef } from './embed.cjs';
+import { embedPause, embedRetag, embedStart, embedStatus, embedTags, ensureTagDefs, getEmbedSettings, saveEmbedSettings, tagDeleteDef, tagSaveDef } from './embed.cjs';
 import { startFileDrag } from './drag.cjs';
 import { agentSearchTags, buildAgentConfigView, saveAgentConfigPatch, startAgentBridge, stopAgentBridge } from './agent.cjs';
 
@@ -123,6 +122,7 @@ function createWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      spellcheck: false,
     },
   });
   mainWindow = win;
@@ -148,7 +148,7 @@ function createWindow(): BrowserWindow {
           let exitCode = 0;
           try {
             const info = (await win.webContents.executeJavaScript(
-              "(() => { const titleProjects = document.querySelectorAll('#titleProjects .tproj').length; const hasOldTitle = !!document.querySelector('.app-title') || document.body.innerText.includes('本机资源管理器'); const gear = document.querySelector('.rail-settings'); const rail = document.getElementById('rail'); return { titleProjects, hasOldTitle, rail: document.querySelectorAll('.rail-item').length, railIcons: document.querySelectorAll('.rail svg').length, railAgent: document.querySelectorAll('.rail-agent').length, railSettings: document.querySelectorAll('.rail-settings').length, railSettingsLast: !!gear && rail?.lastElementChild === gear, wfRows: document.querySelectorAll('.wf-row').length, hasTitlebar: !!document.querySelector('.titlebar'), hasCanvas: !!document.querySelector('.canvas'), hasStatus: !!document.querySelector('.statusbar') }; })()",
+              "(() => { const titleProjects = document.querySelectorAll('#titleProjects .tproj').length; const hasOldTitle = !!document.querySelector('.app-title') || document.body.innerText.includes('本机资源管理器'); const gear = document.querySelector('.rail-settings'); const rail = document.getElementById('rail'); return { titleProjects, hasOldTitle, rail: document.querySelectorAll('.rail-item').length, railIcons: document.querySelectorAll('.rail svg').length, railAgent: document.querySelectorAll('.rail-agent').length, railSettings: document.querySelectorAll('.rail-settings').length, railSettingsLast: !!gear && rail?.lastElementChild === gear, emptyCol2: !!document.querySelector('#col2 .col-empty'), demoBanners: document.querySelectorAll('.demo-banner').length, hasTitlebar: !!document.querySelector('.titlebar'), hasCanvas: !!document.querySelector('.canvas'), hasStatus: !!document.querySelector('.statusbar') }; })()",
             )) as {
               titleProjects: number;
               hasOldTitle: boolean;
@@ -157,29 +157,31 @@ function createWindow(): BrowserWindow {
               railAgent: number;
               railSettings: number;
               railSettingsLast: boolean;
-              wfRows: number;
+              emptyCol2: boolean;
+              demoBanners: number;
               hasTitlebar: boolean;
               hasCanvas: boolean;
               hasStatus: boolean;
             };
-            // 空配置冒烟：默认不带任何本机路径，资源接口应正常返回空结果而不是报错
+            // 空配置冒烟：无内置项目、默认没有任何项目，资源接口应正常返回空结果而不是报错
             const assetsInfo = (await win.webContents.executeJavaScript(
-              "window.api.listProjectAssets('comfy-img').then((a) => ({ exists: !!a.exists, folders: (a.folders || []).length, files: (a.files || []).length, emptyMessage: typeof a.message === 'string' && a.message.length > 0, hasUrl: (a.files || []).every((f) => typeof f.url === 'string' && f.url.startsWith('lrc-media://')) })).catch((e) => ({ error: String(e) }))",
+              "window.api.listProjectAssets('not-a-project').then((a) => ({ exists: !!a.exists, folders: (a.folders || []).length, files: (a.files || []).length, emptyMessage: typeof a.message === 'string' && a.message.length > 0, hasUrl: (a.files || []).every((f) => typeof f.url === 'string' && f.url.startsWith('lrc-media://')) })).catch((e) => ({ error: String(e) }))",
             )) as { exists?: boolean; folders?: number; files?: number; emptyMessage?: boolean; hasUrl?: boolean; error?: string };
             const configInfo = (await win.webContents.executeJavaScript(
-              "window.api.getProjectConfig().then((c) => ({ builtins: (c.builtins || []).length, custom: (c.custom || []).length, blankLaunch: (c.builtins || []).every((b) => !b.launchPath && !b.script) })).catch((e) => ({ error: String(e) }))",
-            )) as { builtins?: number; custom?: number; blankLaunch?: boolean; error?: string };
+              "window.api.getProjectConfig().then((c) => ({ custom: (c.custom || []).length, hasBuiltins: Array.isArray(c.builtins) })).catch((e) => ({ error: String(e) }))",
+            )) as { custom?: number; hasBuiltins?: boolean; error?: string };
             log(`SMOKE_ASSETS ${JSON.stringify(assetsInfo)}`);
             log(`SMOKE_CONFIG ${JSON.stringify(configInfo)}`);
             log(`SMOKE_DOM ${JSON.stringify(info)}`);
-            const ok = info.titleProjects >= 9
+            const ok = info.titleProjects === 0
               && !info.hasOldTitle
-              && info.rail >= 9
+              && info.rail === 0
               && info.railIcons === 1
               && info.railAgent === 0
               && info.railSettings === 1
               && info.railSettingsLast
-              && info.wfRows >= 1
+              && info.emptyCol2
+              && info.demoBanners === 0
               && info.hasTitlebar
               && info.hasCanvas
               && info.hasStatus
@@ -188,8 +190,8 @@ function createWindow(): BrowserWindow {
               && (assetsInfo.files ?? 0) === 0
               && assetsInfo.emptyMessage === true
               && !assetsInfo.error
-              && configInfo.builtins === 9
-              && configInfo.blankLaunch === true;
+              && configInfo.custom === 0
+              && configInfo.hasBuiltins === false;
             log(ok ? 'SMOKE_OK renderer-loaded' : `SMOKE_FAIL dom-mismatch ${JSON.stringify({ info, assetsInfo, configInfo })}`);
             if (!ok) exitCode = 1;
           } catch (err) {
@@ -243,20 +245,6 @@ ipcMain.handle('window:close', (event) => {
   BrowserWindow.fromWebContents(event.sender)?.close();
 });
 
-ipcMain.handle('probe:comfy-img', async () => {
-  // 可选服务探测：仅在用户显式配置 LRC_COMFY_URL 时访问该地址，默认不请求任何本机端口
-  const base = (process.env.LRC_COMFY_URL || '').trim();
-  if (!base) return { running: false, status: 0 };
-  try {
-    const url = new URL('system_stats', base.endsWith('/') ? base : `${base}/`).toString();
-    const res = await fetch(url, { signal: AbortSignal.timeout(1500) });
-    try { await res.body?.cancel(); } catch { /* ignore */ }
-    return { running: res.ok, status: res.status };
-  } catch {
-    return { running: false, status: 0 };
-  }
-});
-
 ipcMain.handle('assets:list-project', (_event, projectId: unknown) => listProjectAssets(String(projectId ?? '')));
 ipcMain.handle('assets:thumbnail', (_event, filePath: unknown) => getFileThumbnail(filePath));
 ipcMain.handle('assets:open-file', (_event, filePath: unknown) => openAssetPath(filePath));
@@ -267,14 +255,16 @@ ipcMain.handle('assets:list-folder', (_event, projectId: unknown, folderPath: un
 
 ipcMain.handle('supervisor:probe', (_event, projectId: unknown) => probeProject(projectId));
 
-ipcMain.handle('supervisor:action', (_event, projectId: unknown, action: unknown, payload: unknown) =>
-  supervisorAction(projectId, action, (payload && typeof payload === 'object' ? payload : undefined) as { script?: string; port?: string; model?: string } | undefined),
+ipcMain.handle('supervisor:action', (_event, projectId: unknown, action: unknown) =>
+  supervisorAction(projectId, action),
 );
 
 ipcMain.handle('embed:start', () => embedStart());
 ipcMain.handle('embed:pause', () => embedPause());
 ipcMain.handle('embed:status', () => embedStatus());
 ipcMain.handle('embed:tags', (_event, projectId: unknown) => embedTags(projectId));
+ipcMain.handle('embed:get-settings', () => getEmbedSettings());
+ipcMain.handle('embed:save-settings', (_event, patch: unknown) => saveEmbedSettings((patch && typeof patch === 'object' ? patch : {}) as { modelPath?: unknown }));
 
 ipcMain.handle('workflows:rescan', (_event, projectId: unknown) => rescanWorkflows(projectId));
 ipcMain.handle('tags:defs', () => ensureTagDefs());
@@ -292,9 +282,6 @@ ipcMain.handle('custom:update', (_event, id: unknown, patch: unknown) =>
 ipcMain.handle('project:set-path', (_event, projectId: unknown, resourcePath: unknown) => setProjectPath(projectId, resourcePath));
 
 ipcMain.handle('projects:get', () => getProjectConfigView());
-ipcMain.handle('projects:save-builtin', (_event, id: unknown, patch: unknown) =>
-  saveBuiltinProjectSettings(id, (patch && typeof patch === 'object' ? patch : {}) as Record<string, unknown>),
-);
 ipcMain.handle('projects:add', (_event, payload: unknown) =>
   addProjectSettings((payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>),
 );
