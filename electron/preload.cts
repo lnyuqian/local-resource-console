@@ -39,4 +39,16 @@ contextBridge.exposeInMainWorld('api', {
   agentSaveConfig: (patch: { name?: string; mcpEnabled?: boolean; cliEnabled?: boolean; tagSearchEnabled?: boolean }) =>
     ipcRenderer.invoke('agent:save-config', patch),
   agentSearchTags: (query?: string, limit?: number) => ipcRenderer.invoke('agent:search-tags', query ?? '', limit ?? 10),
+  semanticSearch: (payload: { projectId?: string; query: string; limit?: number; kind?: string }) =>
+    ipcRenderer.invoke('semantic:search', payload),
+  workspaceSetSelection: (payload: { projectId: string; paths: string[] }) =>
+    ipcRenderer.invoke('workspace:set-selection', payload),
+  collectionsList: () => ipcRenderer.invoke('collections:list'),
+  collectionCreate: (name: string) => ipcRenderer.invoke('collections:create', name),
+  collectionDelete: (id: string) => ipcRenderer.invoke('collections:delete', id),
+  relayGetConfig: () => ipcRenderer.invoke('relay:get-config'),
+  relaySaveConfig: (patch: { tools: unknown[] }) => ipcRenderer.invoke('relay:save-config', patch),
+  relayOpenWith: (toolId: string, paths: string[]) => ipcRenderer.invoke('relay:open-with', toolId, paths),
+  relayReveal: (paths: string[]) => ipcRenderer.invoke('relay:reveal', paths),
+  relayOpenDefault: (paths: string[]) => ipcRenderer.invoke('relay:open-default', paths),
 });

@@ -266,7 +266,7 @@ async function main() {
     const init = await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'lrc-e2e', version: '1' } });
     mcp.notify('notifications/initialized', {});
     const listed = await mcp.request('tools/list', {});
-    record('MCP initialize + tools/list 声明 4 个工具', init?.protocolVersion === '2025-06-18' && init?.serverInfo?.name === 'local-resource-console' && listed?.tools?.map((t) => t.name).join(',') === 'list_projects,project_control,search_tags,find_resources', { server: init?.serverInfo, tools: listed?.tools?.map((t) => t.name) });
+    record('MCP initialize + tools/list 声明 8 个工具', init?.protocolVersion === '2025-06-18' && init?.serverInfo?.name === 'local-resource-console' && listed?.tools?.map((t) => t.name).join(',') === 'list_projects,project_control,search_tags,find_resources,search_semantic,get_selection,list_collections,get_collection', { server: init?.serverInfo, tools: listed?.tools?.map((t) => t.name) });
     const controlSchema = listed?.tools?.find((t) => t.name === 'project_control')?.inputSchema;
     record('MCP project_control 是通用 schema：只有 project + action，无 script/port/model', !!controlSchema && controlSchema.additionalProperties === false && Object.keys(controlSchema.properties || {}).join(',') === 'project,action', controlSchema);
     const legacyMcp = await mcp.callTool('project_control', { project: PROJECT_ID, action: 'status', script: 'legacy.cmd', port: '9999', model: 'legacy-model' });
@@ -280,6 +280,14 @@ async function main() {
     record('MCP search_tags 可按关键词搜标签', !mcpTags.isError && mcpTags.payload?.tags?.some((t) => t.label === '#风景' && t.count === 4), { isError: mcpTags.isError, tags: mcpTags.payload?.tags });
     const mcpFind = await mcp.callTool('find_resources', { project: PROJECT_ID, tags: ['风景'], kind: 'image', limit: 10 });
     record('MCP find_resources 返回带标签与绝对路径的资源', !mcpFind.isError && mcpFind.payload?.total === 2 && mcpFind.payload.results.every((r) => r.kind === 'image' && r.tags.includes('#风景') && fs.existsSync(r.path) && String(r.fileUrl).startsWith('file://')), { isError: mcpFind.isError, total: mcpFind.payload?.total, results: mcpFind.payload?.results });
+    const mcpSelection = await mcp.callTool('get_selection', {});
+    record('MCP get_selection 无界面选中时返回空集合', !mcpSelection.isError && mcpSelection.payload?.ok === true && mcpSelection.payload?.count === 0 && Array.isArray(mcpSelection.payload?.items), { isError: mcpSelection.isError, payload: mcpSelection.payload });
+    const mcpCollections = await mcp.callTool('list_collections', {});
+    record('MCP list_collections 无收藏集时返回空列表', !mcpCollections.isError && mcpCollections.payload?.ok === true && mcpCollections.payload?.total === 0 && Array.isArray(mcpCollections.payload?.collections), { isError: mcpCollections.isError, payload: mcpCollections.payload });
+    const mcpCollectionMissing = await mcp.callTool('get_collection', { collection: '不存在的收藏集' });
+    record('MCP get_collection 找不到时返回明确错误', mcpCollectionMissing.isError === true && /找不到收藏集/.test(String(mcpCollectionMissing.payload)), { isError: mcpCollectionMissing.isError, payload: mcpCollectionMissing.payload });
+    const mcpSemanticNoIndex = await mcp.callTool('search_semantic', { query: '暗色夜景' });
+    record('MCP search_semantic 无向量索引时给出明确错误', mcpSemanticNoIndex.isError === true && /尚无向量索引/.test(String(mcpSemanticNoIndex.payload)), { isError: mcpSemanticNoIndex.isError, payload: mcpSemanticNoIndex.payload });
     const mcpStart = await mcp.callTool('project_control', { project: 'Agent 测试项目', action: 'start' });
     const mcpStatus = await mcp.callTool('project_control', { project: PROJECT_ID, action: 'status' });
     const mcpStop = await mcp.callTool('project_control', { project: PROJECT_ID, action: 'stop' });
@@ -298,6 +306,9 @@ async function main() {
     const mcpSearchBlocked = await mcp.callTool('find_resources', { tags: ['风景'], limit: 3 });
     const cliProjectsOk = await runCli(['projects', '--visible', '--json']);
     record('关闭标签检索后 search_tags/find_resources 拒绝，项目工具不受影响', cliSearchBlocked.code !== 0 && /标签资源搜索已在应用中关闭/.test(cliSearchBlocked.stderr) && mcpSearchBlocked.isError && /标签资源搜索已在应用中关闭/.test(String(mcpSearchBlocked.payload)) && cliProjectsOk.code === 0, { cliCode: cliSearchBlocked.code, cliErr: cliSearchBlocked.stderr, mcp: mcpSearchBlocked.payload, projectCode: cliProjectsOk.code });
+    const mcpSelectionBlocked = await mcp.callTool('get_selection', {});
+    const mcpSemanticBlocked = await mcp.callTool('search_semantic', { query: '暗色夜景' });
+    record('关闭检索与工作集后 get_selection/search_semantic 同样被拒绝', mcpSelectionBlocked.isError === true && mcpSemanticBlocked.isError === true && /资源检索与工作集已在应用中关闭/.test(String(mcpSelectionBlocked.payload)) && /资源检索与工作集已在应用中关闭/.test(String(mcpSemanticBlocked.payload)), { selection: mcpSelectionBlocked.payload, semantic: mcpSemanticBlocked.payload });
     writeAgentConfig({ mcpEnabled: true, cliEnabled: true, tagSearchEnabled: true, name: '恢复名称' });
     mcp.close(); mcp = null;
 

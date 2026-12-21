@@ -4,8 +4,10 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
-import { getProjectConfigView, listCustomResources, mediaKindFromName } from './assets.cjs';
+import { buildMediaUrl, getProjectConfigView, listCustomResources, mediaKindFromName } from './assets.cjs';
 import { probeProject, supervisorAction } from './supervisor.cjs';
+import { getWorkspaceSelection, listCollectionSummaries, readCollectionsFile } from './workspace.cjs';
+import { semanticEncodeQuery } from './semantic.cjs';
 
 /* ============================================================
  * Agent 接入：本地 MCP / CLI 的工具桥与配置
@@ -496,6 +498,267 @@ export function agentFindResources(body: Record<string, unknown>): Record<string
 }
 
 /* ============================================================
+ * 语义搜索 / 共享工作集（当前选中 + 命名收藏集）
+ * ============================================================ */
+
+/** 把文件绝对路径解析为「仍存在且在项目资源根内」的通用资源对象；tags 索引按需传入。 */
+function resourceItemForProject(
+  project: AgentProject,
+  absPath: string,
+  tagIndex?: NormalizedTagIndex | null,
+): Record<string, unknown> | null {
+  if (!project.resourceDir) return null;
+  const root = path.resolve(project.resourceDir);
+  const abs = path.resolve(absPath);
+  const relNative = path.relative(root, abs);
+  if (!relNative || relNative === '..' || relNative.startsWith(`..${path.sep}`) || path.isAbsolute(relNative)) return null;
+  let st: fs.Stats;
+  try { st = fs.statSync(abs); } catch { return null; }
+  if (!st.isFile()) return null;
+  const rel = relNative.replace(/\\/g, '/');
+  const name = path.basename(abs);
+  const tags = tagIndex ? (tagIndex.byPath[rel.replace(/\//g, '\\')] ?? tagIndex.byPath[rel] ?? []) : [];
+  return {
+    projectId: project.id,
+    projectName: project.name,
+    name,
+    relativePath: rel,
+    path: abs,
+    fileUrl: pathToFileURL(abs).href,
+    url: buildMediaUrl(abs),
+    kind: mediaKindFromName(name),
+    size: st.size,
+    mtime: st.mtime.toISOString(),
+    tags,
+  };
+}
+
+/** 当前界面里用户选中的资源（只读）；供 Agent 直接拿「用户指的是这些文件」。 */
+export function agentGetSelection(): Record<string, unknown> {
+  const snap = getWorkspaceSelection();
+  if (!snap.projectId) {
+    return {
+      ok: true, projectId: null, project: null, selectedCount: snap.paths.length,
+      count: 0, missing: 0, updatedAt: snap.updatedAt, items: [],
+      note: '当前没有选中的资源：请在应用资源区勾选文件后重试',
+    };
+  }
+  const project = listAgentProjects(true).find((p) => p.id === snap.projectId);
+  if (!project) {
+    return {
+      ok: true, projectId: snap.projectId, project: null, selectedCount: snap.paths.length,
+      count: 0, missing: snap.paths.length, updatedAt: snap.updatedAt, items: [],
+      note: '当前选中的项目已不存在或已被删除',
+    };
+  }
+  const tagIndex = readTagIndex(project);
+  const items: Array<Record<string, unknown>> = [];
+  for (const abs of snap.paths) {
+    const item = resourceItemForProject(project, abs, tagIndex);
+    if (item) items.push(item);
+  }
+  return {
+    ok: true,
+    projectId: project.id,
+    project: { id: project.id, name: project.name, projectName: project.projectName, resourceDir: project.resourceDir },
+    selectedCount: snap.paths.length,
+    count: items.length,
+    missing: snap.paths.length - items.length,
+    updatedAt: snap.updatedAt,
+    items,
+    note: snap.paths.length === 0
+      ? '当前没有选中的资源：请在应用资源区勾选文件后重试'
+      : '用户在应用界面中当前选中的资源（只读）；返回的文件均已确认存在且在项目资源根内。',
+  };
+}
+
+/** 列出命名收藏集（只含元数据与数量，不含路径）。 */
+export function agentListCollections(): Record<string, unknown> {
+  const summaries = listCollectionSummaries();
+  return {
+    ok: true,
+    total: summaries.length,
+    collections: summaries.map((c) => ({
+      id: c.id, name: c.name, count: c.count, createdAt: c.createdAt, updatedAt: c.updatedAt,
+    })),
+    note: '用 get_collection 传 collection（id 或名称）获取收藏集里的真实资源路径。',
+  };
+}
+
+/** 取某个命名收藏集的真实资源（校验仍存在且在资源根内；跨项目按条目所属项目解析）。 */
+export function agentGetCollection(body: Record<string, unknown>): Record<string, unknown> {
+  const rawRef = body.collection ?? body.name ?? body.id;
+  const ref = typeof rawRef === 'string' ? rawRef.trim() : '';
+  if (!ref) throw new AgentRequestError(400, 'COLLECTION_REQUIRED', '请提供 collection（收藏集 id 或名称）');
+  const file = readCollectionsFile();
+  const found = file.collections.find((c) => c.id === ref)
+    ?? file.collections.find((c) => c.name.toLowerCase() === ref.toLowerCase());
+  if (!found) {
+    throw new AgentRequestError(404, 'COLLECTION_NOT_FOUND', `找不到收藏集「${ref}」；先用 list_collections 查看可用的收藏集`);
+  }
+  const projects = new Map(listAgentProjects(true).map((p) => [p.id, p]));
+  const tagCache = new Map<string, NormalizedTagIndex | null>();
+  const items: Array<Record<string, unknown>> = [];
+  for (const entry of found.items) {
+    const project = projects.get(entry.projectId);
+    if (!project || !project.resourceDir) continue;
+    if (!tagCache.has(project.id)) tagCache.set(project.id, readTagIndex(project));
+    const abs = path.resolve(path.resolve(project.resourceDir), entry.relPath);
+    const item = resourceItemForProject(project, abs, tagCache.get(project.id) ?? null);
+    if (item) items.push(item);
+  }
+  return {
+    ok: true,
+    collection: {
+      id: found.id, name: found.name, createdAt: found.createdAt, updatedAt: found.updatedAt,
+      storedCount: found.items.length,
+    },
+    count: items.length,
+    missing: found.items.length - items.length,
+    items,
+    note: '收藏集条目按所属项目资源根解析；已删除或移走的条目会被跳过（missing 为跳过数量）。',
+  };
+}
+
+interface SemanticVectorRecord {
+  relPath: string;
+  kind: string;
+  size: number;
+  mtime: number;
+  vector: number[];
+}
+
+interface SemanticVectorCacheEntry {
+  mtimeMs: number;
+  fileSize: number;
+  vectors: SemanticVectorRecord[];
+}
+
+const SEMANTIC_DIM = 768;
+const SEMANTIC_KINDS = new Set(['image', 'video', 'audio', 'design', 'model', 'file', 'other']);
+const semanticVectorCache = new Map<string, SemanticVectorCacheEntry>();
+
+/** 读取并缓存项目索引向量（vectors.jsonl 中同一 relPath 后写覆盖前写，与 worker 语义一致）。 */
+function readSemanticVectors(project: AgentProject): SemanticVectorCacheEntry {
+  const file = path.join(app.getPath('userData'), 'embed', 'index', project.id, 'vectors.jsonl');
+  let stat: fs.Stats;
+  try { stat = fs.statSync(file); } catch { return { mtimeMs: 0, fileSize: 0, vectors: [] }; }
+  const cached = semanticVectorCache.get(project.id);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.fileSize === stat.size) return cached;
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return { mtimeMs: 0, fileSize: 0, vectors: [] }; }
+  const dedup = new Map<string, SemanticVectorRecord>();
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const rec = JSON.parse(line) as Record<string, unknown>;
+      const relPath = typeof rec.relPath === 'string' ? rec.relPath.replace(/\\/g, '/').replace(/^\/+/, '') : '';
+      const vec = rec.vector;
+      if (!relPath || !Array.isArray(vec) || vec.length !== SEMANTIC_DIM) continue;
+      let ok = true;
+      const vector: number[] = new Array(SEMANTIC_DIM);
+      for (let i = 0; i < SEMANTIC_DIM; i += 1) {
+        const n = Number(vec[i]);
+        if (!Number.isFinite(n)) { ok = false; break; }
+        vector[i] = n;
+      }
+      if (!ok) continue;
+      dedup.set(relPath.toLowerCase(), {
+        relPath,
+        kind: typeof rec.kind === 'string' ? rec.kind : mediaKindFromName(relPath),
+        size: Number(rec.size),
+        mtime: Number(rec.mtime),
+        vector,
+      });
+    } catch { /* 跳过坏行，不影响其余向量 */ }
+  }
+  const entry: SemanticVectorCacheEntry = { mtimeMs: stat.mtimeMs, fileSize: stat.size, vectors: Array.from(dedup.values()) };
+  semanticVectorCache.set(project.id, entry);
+  return entry;
+}
+
+/**
+ * 语义搜索：把自然语言查询编码为 768 维向量（检索前缀由 semantic_query.py 统一加），
+ * 与各项目 vectors.jsonl 中仍存在且签名一致的媒体向量做余弦相似度排序。
+ */
+export async function agentSearchSemantic(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const query = typeof body.query === 'string' ? body.query.trim() : '';
+  if (!query) throw new AgentRequestError(400, 'QUERY_REQUIRED', '请提供 query（自然语言描述）');
+  if (query.length > 2000) throw new AgentRequestError(400, 'QUERY_TOO_LONG', 'query 最长 2000 个字符');
+  const kindFilter = typeof body.kind === 'string' ? body.kind.trim().toLowerCase() : '';
+  if (kindFilter && !SEMANTIC_KINDS.has(kindFilter)) {
+    throw new AgentRequestError(400, 'INVALID_KIND', 'kind 只支持 image/video/audio/design/model/file/other');
+  }
+  const limit = clampInt(body.limit, 20, 1, 100);
+  const offset = clampInt(body.offset, 0, 0, 1000000);
+  const projects = searchableProjects(body.projectId ?? body.project);
+  if (!projects.length) {
+    throw new AgentRequestError(404, 'NO_PROJECTS', '没有可检索的项目：请先在应用里配置项目资源目录');
+  }
+
+  interface SemanticCandidate { item: Record<string, unknown>; vector: number[]; }
+  const candidates: SemanticCandidate[] = [];
+  const searched: Array<Record<string, unknown>> = [];
+  let totalVectors = 0;
+  for (const p of projects) {
+    if (!p.resourceDir) continue;
+    const entry = readSemanticVectors(p);
+    const tagIndex = readTagIndex(p);
+    let valid = 0;
+    const root = path.resolve(p.resourceDir);
+    for (const rec of entry.vectors) {
+      totalVectors += 1;
+      if (kindFilter && rec.kind.toLowerCase() !== kindFilter) continue;
+      const abs = path.resolve(root, rec.relPath);
+      const item = resourceItemForProject(p, abs, tagIndex);
+      if (!item) continue;
+      // 文件被改过/替换：索引向量已过期，不作为语义结果返回（重新索引后恢复）。
+      if (Number.isFinite(rec.size) && rec.size >= 0 && Number(item.size) !== rec.size) continue;
+      if (Number.isFinite(rec.mtime) && rec.mtime > 0) {
+        try {
+          const actualSec = fs.statSync(abs).mtimeMs / 1000;
+          if (Math.abs(actualSec - rec.mtime) > 2) continue;
+        } catch { continue; }
+      }
+      valid += 1;
+      candidates.push({ item, vector: rec.vector });
+    }
+    searched.push({ id: p.id, name: p.name, vectors: entry.vectors.length, valid, hasIndex: entry.vectors.length > 0 });
+  }
+  if (totalVectors === 0) {
+    throw new AgentRequestError(409, 'NO_VECTOR_INDEX', '尚无向量索引：请先在应用中对项目启动嵌入索引（EmbeddingGemma 2）后再做语义搜索');
+  }
+  const note = 'score 为查询向量与媒体索引向量的余弦相似度（查询使用检索前缀 task: search result | query:）；分数只作相对排序参考，跨模态阈值未校准；仅返回仍存在、位于资源根内且与索引签名一致的资源。';
+  if (candidates.length === 0) {
+    return {
+      ok: true, query, results: [], total: 0, returned: 0, offset, hasMore: false,
+      indexed: totalVectors, searchedProjects: searched, note,
+    };
+  }
+  let queryVec: number[];
+  try {
+    queryVec = await semanticEncodeQuery(query);
+  } catch (err) {
+    throw new AgentRequestError(503, 'SEMANTIC_UNAVAILABLE', `语义查询不可用：${err instanceof Error ? err.message : String(err)}`);
+  }
+  const scored: Array<Record<string, unknown>> = candidates.map((c) => {
+    let dot = 0;
+    for (let i = 0; i < SEMANTIC_DIM; i += 1) dot += queryVec[i] * c.vector[i];
+    return { ...c.item, score: Math.round(dot * 10000) / 10000 };
+  });
+  scored.sort((a, b) => (Number(b.score) - Number(a.score)) || String(a.name).localeCompare(String(b.name), 'zh-Hans-CN'));
+  const results = scored.slice(offset, offset + limit);
+  return {
+    ok: true, query, results, total: scored.length,
+    returned: results.length, offset,
+    hasMore: offset + results.length < scored.length,
+    indexed: totalVectors,
+    searchedProjects: searched,
+    note,
+  };
+}
+
+/* ============================================================
  * 本地桥：stdio 的 MCP/CLI 进程只通过此桥调用宿主逻辑
  * ============================================================ */
 
@@ -608,6 +871,28 @@ async function handleBridgeRequest(req: IncomingMessage, res: ServerResponse, in
     if (!config.tagSearchEnabled) throw new AgentRequestError(403, 'TAG_SEARCH_DISABLED', '标签资源搜索已在应用中关闭');
     const body = await readJsonBody(req);
     sendJson(res, 200, agentFindResources(body));
+    return;
+  }
+  if (url.pathname === '/v1/semantic/search' && req.method === 'POST') {
+    if (!config.tagSearchEnabled) throw new AgentRequestError(403, 'TAG_SEARCH_DISABLED', '资源检索与工作集已在应用中关闭');
+    const body = await readJsonBody(req);
+    sendJson(res, 200, await agentSearchSemantic(body));
+    return;
+  }
+  if (url.pathname === '/v1/selection' && req.method === 'GET') {
+    if (!config.tagSearchEnabled) throw new AgentRequestError(403, 'TAG_SEARCH_DISABLED', '资源检索与工作集已在应用中关闭');
+    sendJson(res, 200, agentGetSelection());
+    return;
+  }
+  if (url.pathname === '/v1/collections' && req.method === 'GET') {
+    if (!config.tagSearchEnabled) throw new AgentRequestError(403, 'TAG_SEARCH_DISABLED', '资源检索与工作集已在应用中关闭');
+    sendJson(res, 200, agentListCollections());
+    return;
+  }
+  if (url.pathname === '/v1/collections/items' && req.method === 'POST') {
+    if (!config.tagSearchEnabled) throw new AgentRequestError(403, 'TAG_SEARCH_DISABLED', '资源检索与工作集已在应用中关闭');
+    const body = await readJsonBody(req);
+    sendJson(res, 200, agentGetCollection(body));
     return;
   }
   sendJson(res, 404, { ok: false, error: 'NOT_FOUND', message: '未知接口或方法不正确' });
@@ -748,7 +1033,7 @@ export function buildAgentConfigView(): Record<string, unknown> {
     mcpConfig: buildMcpConfigText(),
     cliCommand: buildCliCommand(),
     scriptPath: agentScriptPath(),
-    tools: ['list_projects', 'project_control', 'search_tags', 'find_resources'],
+    tools: ['list_projects', 'project_control', 'search_tags', 'find_resources', 'search_semantic', 'get_selection', 'list_collections', 'get_collection'],
     generatedAt: new Date().toISOString(),
   };
 }

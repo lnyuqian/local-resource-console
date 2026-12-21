@@ -189,6 +189,85 @@ interface AgentTagSearchResult {
   generatedAt: string;
 }
 
+interface SemanticSearchHit {
+  projectId: string;
+  projectName: string;
+  name: string;
+  relativePath: string;
+  path: string;
+  url: string;
+  fileUrl?: string;
+  kind: MediaKind;
+  size: number;
+  mtime: string;
+  tags: string[];
+  score: number;
+}
+
+interface SemanticSearchResponse {
+  ok: boolean;
+  message?: string;
+  query?: string;
+  results?: SemanticSearchHit[];
+  total?: number;
+  indexed?: number;
+}
+
+interface CollectionSummary {
+  id: string;
+  name: string;
+  count: number;
+  createdAt: string;
+  updatedAt: string;
+  paths: string[];
+}
+
+interface CollectionsListResult {
+  ok: boolean;
+  message?: string;
+  collections: CollectionSummary[];
+}
+
+interface CollectionCreateResult {
+  ok: boolean;
+  message?: string;
+  collection?: CollectionSummary;
+  collections?: CollectionSummary[];
+}
+
+interface CollectionDeleteResult {
+  ok: boolean;
+  message?: string;
+  collections?: CollectionSummary[];
+}
+
+interface RelayTool {
+  id: string;
+  name: string;
+  exe: string;
+  args?: string[];
+}
+
+interface RelayConfigResult {
+  ok: boolean;
+  message?: string;
+  tools: RelayTool[];
+}
+
+interface RelayConfigSaveResult {
+  ok: boolean;
+  message?: string;
+  tools?: RelayTool[];
+}
+
+interface RelayActionResult {
+  ok: boolean;
+  message?: string;
+  opened?: number;
+  revealed?: number;
+  tool?: string;
+}
+
 declare global {
   interface Window {
     api: {
@@ -226,6 +305,17 @@ declare global {
       agentGetConfig?: () => Promise<AgentConfigView>;
       agentSaveConfig?: (patch: { name?: string; mcpEnabled?: boolean; cliEnabled?: boolean; tagSearchEnabled?: boolean }) => Promise<AgentConfigSaveResult>;
       agentSearchTags?: (query?: string, limit?: number) => Promise<AgentTagSearchResult>;
+      /* ---- 语义搜索 / 共享工作集 / 接力动作（主进程新能力，均为可选以兼容旧版） ---- */
+      semanticSearch?: (payload: { projectId?: string; query: string; limit?: number; kind?: string }) => Promise<SemanticSearchResponse>;
+      workspaceSetSelection?: (payload: { projectId: string; paths: string[] }) => Promise<{ ok: boolean; count?: number; message?: string }>;
+      collectionsList?: () => Promise<CollectionsListResult>;
+      collectionCreate?: (name: string) => Promise<CollectionCreateResult>;
+      collectionDelete?: (id: string) => Promise<CollectionDeleteResult>;
+      relayGetConfig?: () => Promise<RelayConfigResult>;
+      relaySaveConfig?: (patch: { tools: RelayTool[] }) => Promise<RelayConfigSaveResult>;
+      relayOpenWith?: (toolId: string, paths: string[]) => Promise<RelayActionResult>;
+      relayReveal?: (paths: string[]) => Promise<RelayActionResult>;
+      relayOpenDefault?: (paths: string[]) => Promise<RelayActionResult>;
     };
   }
 }

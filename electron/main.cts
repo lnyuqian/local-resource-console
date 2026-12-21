@@ -22,7 +22,10 @@ import { probeProject, supervisorAction } from './supervisor.cjs';
 import { rescanWorkflows } from './workflows.cjs';
 import { embedPause, embedRetag, embedStart, embedStatus, embedTags, ensureTagDefs, getEmbedSettings, saveEmbedSettings, tagDeleteDef, tagSaveDef } from './embed.cjs';
 import { startFileDrag } from './drag.cjs';
-import { agentSearchTags, buildAgentConfigView, saveAgentConfigPatch, startAgentBridge, stopAgentBridge } from './agent.cjs';
+import { agentSearchSemantic, agentSearchTags, buildAgentConfigView, saveAgentConfigPatch, startAgentBridge, stopAgentBridge } from './agent.cjs';
+import { createCollectionFromSelection, deleteCollection, listCollectionSummaries, setWorkspaceSelection } from './workspace.cjs';
+import { getRelayConfigView, openPathsDefault, openPathsWithTool, revealPaths, saveRelayTools } from './relay.cjs';
+import { stopSemanticWorker } from './semantic.cjs';
 
 const APP_NAME = '本机资源管理器';
 const isSmoke = process.argv.includes('--smoke');
@@ -297,6 +300,41 @@ ipcMain.handle('agent:search-tags', (_event, query: unknown, limit: unknown) => 
   limit: typeof limit === 'number' ? limit : 10,
 }));
 
+/* ---- 语义搜索（共享同一份向量索引与 bridge 侧的排序/校验逻辑） ---- */
+ipcMain.handle('semantic:search', async (_event, payload: unknown) => {
+  const p = (payload && typeof payload === 'object' && !Array.isArray(payload)) ? payload as Record<string, unknown> : {};
+  try {
+    return await agentSearchSemantic({
+      query: typeof p.query === 'string' ? p.query : '',
+      ...(typeof p.projectId === 'string' && p.projectId ? { projectId: p.projectId } : {}),
+      ...(typeof p.kind === 'string' && p.kind ? { kind: p.kind } : {}),
+      ...(typeof p.limit === 'number' ? { limit: p.limit } : {}),
+      ...(typeof p.offset === 'number' ? { offset: p.offset } : {}),
+    });
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
+  }
+});
+
+/* ---- 共享工作集：选中同步 + 命名收藏集 ---- */
+ipcMain.handle('workspace:set-selection', (_event, payload: unknown) => setWorkspaceSelection(payload));
+ipcMain.handle('collections:list', () => ({ ok: true, collections: listCollectionSummaries() }));
+ipcMain.handle('collections:create', (_event, name: unknown) => {
+  const result = createCollectionFromSelection(name);
+  return { ...result, collections: listCollectionSummaries() };
+});
+ipcMain.handle('collections:delete', (_event, id: unknown) => {
+  const result = deleteCollection(id);
+  return { ...result, collections: listCollectionSummaries() };
+});
+
+/* ---- 接力动作：可配置外部工具 / 资源管理器显示 / 默认打开 ---- */
+ipcMain.handle('relay:get-config', () => getRelayConfigView());
+ipcMain.handle('relay:save-config', (_event, patch: unknown) => saveRelayTools(patch));
+ipcMain.handle('relay:open-with', (_event, toolId: unknown, paths: unknown) => openPathsWithTool(toolId, paths));
+ipcMain.handle('relay:reveal', (_event, paths: unknown) => revealPaths(paths));
+ipcMain.handle('relay:open-default', (_event, paths: unknown) => openPathsDefault(paths));
+
 app.whenReady().then(async () => {
   if (!singleInstanceLock) return;
   registerMediaProtocol();
@@ -316,6 +354,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   stopAgentBridge();
+  stopSemanticWorker();
 });
 
 app.on('window-all-closed', () => {

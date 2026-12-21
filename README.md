@@ -10,8 +10,10 @@
 - **完全自定义的项目**：应用不内置任何项目，首次打开时左栏为空。点左下角齿轮进入「项目设置」，再点右上角「＋」添加项目：填写**简称**（左栏条目上方的大字，如「音效」）、**项目名**（左栏条目下方的小字，如「SFX」）、启动路径、启动脚本与资源目录。已有项目可修改、隐藏或删除，删除后对应资源显示一并消失。
 - **通用脚本启动**：项目槽位可绑定 `.bat`、`.cmd`、`.ps1`、`.py`、`.exe` 启动脚本，不依赖任何特定私有运行时。`.py` 使用 `LRC_PYTHON`，默认回退到 PATH 中的 `python`。
 - **资源扫描与浏览**：按项目配置的资源目录扫描真实文件，资源目录为空时显示空状态；支持分页、懒加载、放大预览和按标签筛选等交互。
-- **本地索引与标签**：可选用 Python 嵌入 worker 为图片、视频、音频生成多维媒体标签；没有配置本地嵌入模型时，索引功能会明确提示未配置，不影响基础浏览。
-- **MCP / CLI 接入**：应用内提供仅监听 `127.0.0.1` 的本地工具桥，每次启动生成随机令牌；`agent/lrc-agent.mjs` 是零第三方依赖的 MCP stdio server 与 CLI。
+- **本地索引、标签与语义搜索**：可选用 Python 嵌入 worker 为图片、视频、音频生成多维媒体标签与向量索引；搜索栏切到「语义」后可用自然语言跨项目子目录按向量相似度检索已索引媒体（首次查询会加载本地文本模型；分数只作排序参考）。
+- **共享工作集**：界面中多选的文件会同步给本地桥的 `get_selection`；可把选中资源保存为命名收藏集（`<userData>/collections.json`），在第三栏点击筛选，也通过 MCP/CLI 读取。收藏集与当前选中通过「资源检索与工作集」开关统一开放。
+- **接力动作**：资源卡右键或选项栏「接力」可复制绝对/相对路径、AI 清单（Markdown）、JSON 清单，用系统默认应用打开或在资源管理器中显示；「项目设置」可配置外部 `.exe/.com` 工具（`<userData>/relay-tools.json`）直接打开选中文件/`.blend`/`.psd` 等。
+- **MCP / CLI 接入**：应用内提供仅监听 `127.0.0.1` 的本地工具桥，每次启动生成随机令牌；`agent/lrc-agent.mjs` 是零第三方依赖的 MCP stdio server 与 CLI，含项目、标签、语义、选中与收藏集工具。
 - **本机数据边界**：运行期配置、状态、日志、标签索引和桥信息写入 Electron `userData`（可用 `LRC_USER_DATA` 隔离）；仓库中不包含真实资源或用户数据。
 
 ## 界面概览
@@ -57,11 +59,11 @@ npm run dev
 ## 隐私与数据边界
 
 - **仓库内容**：只提交源码与通用词表；不包含真实本机资源、开发者本机路径、模型、凭据、日志或已生成的索引。
-- **运行期数据**：应用自身的配置、项目状态、日志、标签定义与索引写入 Electron `userData`。Windows 安装版默认目录为 `%APPDATA%\本机资源管理器`，`npm run dev` 开发模式为 `%APPDATA%\本机资源管理器Dev`；可用 `LRC_USER_DATA` 指向隔离目录，让应用与 CLI/MCP 共用。常见运行期文件包括 `project-config.json`、`custom-resources.json`、`project-path-overrides.json`、`agent-config.json`、`agent-bridge.json`、`supervisor-state.json`、`logs/` 与 `embed/`。
+- **运行期数据**：应用自身的配置、项目状态、日志、标签定义、索引、收藏集与接力工具写入 Electron `userData`。Windows 安装版默认目录为 `%APPDATA%\本机资源管理器`，`npm run dev` 开发模式为 `%APPDATA%\本机资源管理器Dev`；可用 `LRC_USER_DATA` 指向隔离目录，让应用与 CLI/MCP 共用。常见运行期文件包括 `project-config.json`、`custom-resources.json`、`project-path-overrides.json`、`agent-config.json`、`agent-bridge.json`、`collections.json`、`relay-tools.json`、`supervisor-state.json`、`logs/` 与 `embed/`。
 - **本地工具桥**：只监听回环地址 `127.0.0.1` 的随机端口，每次启动生成 256-bit 随机令牌并写入 `<userData>\agent-bridge.json`。令牌不会出现在界面复制的 MCP/CLI 片段中。
-- **工具权限**：MCP、CLI 与标签检索开关在桥入口校验；关闭后对应请求会被拒绝。标签查询只读取用户生成的项目索引，`project_control` 只操作应用中已经配置的项目。
-- **路径披露**：`find_resources` 会把已确认存在、位于配置资源根内的文件绝对路径返回给已连接的客户端。只应向可信的 MCP 客户端或本机 CLI 开启接入。
-- **不要提交**：`embed/`、`agent-bridge.json`、项目配置、日志、真实素材或 `data/workflow-tags*.json` 等工具生成物。`.gitignore` 已覆盖这些常见路径。
+- **工具权限**：MCP、CLI 与「资源检索与工作集」开关在桥入口校验；关闭对应开关后请求会被拒绝。标签/语义/选中/收藏集查询只读取用户生成的项目索引、界面当前选中与本机收藏集；`project_control` 只操作应用中已经配置的项目。接力工具由本机界面配置，`openPathsWithTool` 仅接受已配置工具与资源根内仍存在的文件。
+- **路径披露**：`find_resources`、`search_semantic`、`get_selection`、`get_collection` 会把已确认存在、位于配置资源根内的文件绝对路径返回给已连接的客户端。只应向可信的 MCP 客户端或本机 CLI 开启接入。
+- **不要提交**：`embed/`、`agent-bridge.json`、`collections.json`、`relay-tools.json`、项目配置、日志、真实素材或 `data/workflow-tags*.json` 等工具生成物。`.gitignore` 已覆盖这些常见路径（运行期文件都在 `userData`，不在仓库）。
 
 ## 环境变量
 
@@ -139,8 +141,12 @@ node agent/lrc-agent.mjs mcp   # 以 stdio 提供 MCP 服务
 | `project_control` | 通用项目控制：只传 `project`（id、简称或项目名）与 `action`（status/start/stop）；不接受旧版按项目类型传 script/port/model 的覆盖参数，启停入口只取项目设置里保存的启动脚本与路径。 |
 | `search_tags` | 从用户生成的项目索引中搜索媒体标签及计数。 |
 | `find_resources` | 按标签与文件名查询仍然存在的真实资源文件路径。 |
+| `search_semantic` | 语义搜索：自然语言描述 → 查询向量与已索引媒体向量的余弦相似度排序；需项目已生成向量索引。 |
+| `get_selection` | 读取用户在资源区当前多选的文件（项目、绝对/相对路径、类型、标签等，只读）。 |
+| `list_collections` | 列出命名收藏集（id、名称、数量、时间）。 |
+| `get_collection` | 按收藏集 id 或名称读取其中的真实资源（校验文件仍存在且在项目资源根内）。 |
 
-CLI 与 MCP 使用同一套本地桥能力，工具列表只来自用户在应用里添加的项目，不内置任何项目或专用启动方式。应用未运行时，脚本会尝试以隐藏后台实例拉起应用（`LRC_NO_AUTOSTART=1` 可关闭）；开关、自动拉起、路径约束和故障排查详见 [Agent 接入](docs/Agent接入.md)。标签索引的维度、数据流与使用方式见 [标签分类系统](docs/标签分类系统.md)。
+CLI 与 MCP 使用同一套本地桥能力，工具列表只来自用户在应用里添加的项目，不内置任何项目或专用启动方式。应用未运行时，脚本会尝试以隐藏后台实例拉起应用（`LRC_NO_AUTOSTART=1` 可关闭）；开关、自动拉起、路径约束和故障排查详见 [Agent 接入](docs/Agent接入.md)。标签索引与语义检索的数据流见 [标签分类系统](docs/标签分类系统.md)。
 
 ## 贡献与许可
 

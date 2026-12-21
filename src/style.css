@@ -506,3 +506,49 @@
 
   /* ===== 开源示例：未配置本机目录时的合成示例提示与占位卡片 ===== */
   .c2-path.is-empty { font-family: inherit; color: var(--ph-soft); }
+
+  /* ===== 2026-12-21: 语义搜索切换按钮 / 状态小字 ===== */
+  .semantic-toggle { flex: none; height: 20px; padding: 0 6px; border: 1px solid var(--ph-hairline); border-radius: 5px; background: var(--ph-control); color: var(--ph-soft); font-size: 10.5px; line-height: 1; white-space: nowrap; }
+  .semantic-toggle:hover { background: var(--ph-control-hover); color: var(--ph-text); }
+  .semantic-toggle.on { background: var(--ph-accent); color: var(--ph-on-accent); border-color: transparent; font-weight: 600; }
+  .semantic-toggle.on:hover { background: var(--ph-accent-bright); color: var(--ph-on-accent); }
+  /* 搜索框只有 228px：切换按钮加入后隐藏 Ctrl K 提示，给输入框留宽度（快捷键 Ctrl+K 仍可用） */
+  .search .semantic-toggle ~ kbd { display: none; }
+  .semantic-status { flex: none; margin: -4px 2px 0; font-size: 10.5px; line-height: 1.45; color: var(--ph-soft); word-break: break-word; }
+  .semantic-status[hidden] { display: none; }
+  .semantic-status.is-loading { color: var(--ph-muted); }
+  .semantic-status.is-loading::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--ph-warning-text); vertical-align: 1px; animation: semantic-pulse 1s ease-in-out infinite; }
+  .semantic-status.is-error { color: var(--ph-warning-text); }
+  @keyframes semantic-pulse { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
+
+  /* ===== 2026-12-21: 收藏集（共享工作集） ===== */
+  .collections-block { flex: none; display: flex; flex-direction: column; gap: 2px; }
+  .collections-list { display: flex; flex-direction: column; gap: 1px; max-height: 136px; overflow-y: auto; overflow-x: hidden; }
+  .collections-list::-webkit-scrollbar { width: 9px; }
+  .collections-list::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+  .collection-item { display: flex; align-items: center; gap: 2px; min-width: 0; border-radius: 6px; background: transparent; color: var(--ph-muted); }
+  .collection-item:hover { background: var(--ph-control-hover); color: var(--ph-text); }
+  .collection-item.on { background: rgba(255,255,255,.105); color: var(--ph-text); box-shadow: inset 0 0 0 1px var(--ph-stroke); }
+  .collection-pick { flex: 1; min-width: 0; height: 27px; padding: 0 4px 0 6px; border: 0; border-radius: 6px; background: transparent; color: inherit; display: flex; align-items: center; gap: 6px; text-align: left; font-size: 12px; }
+  .collection-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .collection-count { flex: none; font-family: var(--font-mono); font-size: 10px; color: var(--ph-soft); }
+  .collection-item.on .collection-count { color: var(--ph-muted); }
+  .collection-del { flex: none; width: 20px; height: 20px; margin-right: 3px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--ph-soft); font-size: 13px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; opacity: .55; }
+  .collection-item:hover .collection-del, .collection-del:focus-visible { opacity: 1; }
+  .collection-del:hover { background: rgba(245,86,111,.16); color: var(--ph-danger); opacity: 1; }
+  .collections-list .collection-empty { padding: 6px 4px; text-align: left; line-height: 1.5; }
+
+  /* ===== 2026-12-21: 接力按钮 / 自定义菜单 / 设置里的工具列表 ===== */
+  .relay-btn { flex: none; }
+  .relay-menu { min-width: 224px; max-width: min(320px, calc(100vw - 12px)); max-height: calc(100vh - 12px); overflow-y: auto; }
+  .relay-menu .menu-item { flex: none; height: 27px; }
+  .relay-menu-head { padding: 3px 8px 5px; font-family: var(--font-mono); font-size: 10px; color: var(--ph-soft); white-space: nowrap; }
+  .relay-menu-sep { flex: none; height: 1px; margin: 3px 4px; background: var(--ph-stroke-strong); }
+  .relay-tool-list { display: flex; flex-direction: column; gap: 3px; }
+  .relay-tool-row { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 4px 6px; border-radius: 6px; background: var(--ph-sunken); box-shadow: inset 0 0 0 1px var(--ph-stroke); }
+  .relay-tool-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .relay-tool-main b { font-size: 11px; font-weight: 600; color: var(--ph-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .relay-tool-main small { font-family: var(--font-mono); font-size: 9.5px; color: var(--ph-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .relay-tool-row .relay-tool-del { flex: none; }
+  .ps-relay .relay-empty { padding: 1px 0; }
+  .ps-relay .ps-label .ps-input { width: 100%; }

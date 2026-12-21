@@ -200,6 +200,98 @@ interface AgentTagSearchResult {
   generatedAt: string;
 }
 
+/* ---- 语义搜索 / 收藏集（共享工作集）/ 接力动作 ---- */
+interface SemanticSearchHit {
+  projectId: string;
+  projectName: string;
+  name: string;
+  relativePath: string;
+  path: string;
+  url: string;
+  fileUrl?: string;
+  kind: MediaFile['kind'];
+  size: number;
+  mtime: string;
+  tags: string[];
+  score: number;
+}
+
+interface SemanticSearchResponse {
+  ok: boolean;
+  message?: string;
+  query?: string;
+  results?: SemanticSearchHit[];
+  total?: number;
+  indexed?: number;
+}
+
+type SemanticSearchStatus = 'idle' | 'loading' | 'done' | 'error';
+
+interface SemanticState {
+  seq: number;
+  status: SemanticSearchStatus;
+  query: string;
+  order: string[];
+  byPath: Record<string, SemanticSearchHit>;
+  message?: string;
+  total?: number;
+}
+
+interface CollectionSummary {
+  id: string;
+  name: string;
+  count: number;
+  createdAt: string;
+  updatedAt: string;
+  paths: string[];
+}
+
+interface CollectionsListResult {
+  ok: boolean;
+  message?: string;
+  collections: CollectionSummary[];
+}
+
+interface CollectionCreateResult {
+  ok: boolean;
+  message?: string;
+  collection?: CollectionSummary;
+  collections?: CollectionSummary[];
+}
+
+interface CollectionDeleteResult {
+  ok: boolean;
+  message?: string;
+  collections?: CollectionSummary[];
+}
+
+interface RelayTool {
+  id: string;
+  name: string;
+  exe: string;
+  args?: string[];
+}
+
+interface RelayConfigResult {
+  ok: boolean;
+  message?: string;
+  tools: RelayTool[];
+}
+
+interface RelayConfigSaveResult {
+  ok: boolean;
+  message?: string;
+  tools?: RelayTool[];
+}
+
+interface RelayActionResult {
+  ok: boolean;
+  message?: string;
+  opened?: number;
+  revealed?: number;
+  tool?: string;
+}
+
 const DEFAULT_TAXONOMY_DIMENSIONS: TaxonomyDimension[] = [
   { name: '主体', group: 'visual', order: 1 },
   { name: '场景', group: 'visual', order: 2 },
@@ -260,6 +352,16 @@ interface RendererApi {
   agentGetConfig?(): Promise<AgentConfigView>;
   agentSaveConfig?(patch: { name?: string; mcpEnabled?: boolean; cliEnabled?: boolean; tagSearchEnabled?: boolean }): Promise<AgentConfigSaveResult>;
   agentSearchTags?(query?: string, limit?: number): Promise<AgentTagSearchResult>;
+  semanticSearch?(payload: { projectId?: string; query: string; limit?: number; kind?: string }): Promise<SemanticSearchResponse>;
+  workspaceSetSelection?(payload: { projectId: string; paths: string[] }): Promise<{ ok: boolean; count?: number; message?: string }>;
+  collectionsList?(): Promise<CollectionsListResult>;
+  collectionCreate?(name: string): Promise<CollectionCreateResult>;
+  collectionDelete?(id: string): Promise<CollectionDeleteResult>;
+  relayGetConfig?(): Promise<RelayConfigResult>;
+  relaySaveConfig?(patch: { tools: RelayTool[] }): Promise<RelayConfigSaveResult>;
+  relayOpenWith?(toolId: string, paths: string[]): Promise<RelayActionResult>;
+  relayReveal?(paths: string[]): Promise<RelayActionResult>;
+  relayOpenDefault?(paths: string[]): Promise<RelayActionResult>;
   startFileDrag?(paths: string[]): Promise<unknown> | void;
   copyText?(text: string): Promise<boolean>;
   minimizeWindow?(): Promise<void>;
@@ -296,8 +398,16 @@ const state = {
   timeFilter: null as string | null,
   embedTagsCache: {} as Partial<Record<string, EmbedTagsResult>>,
   search: '',
+  semanticMode: false,
+  semantic: { seq: 0, status: 'idle', query: '', order: [], byPath: {} } as SemanticState,
+  semanticRev: 0,
   page: 0,
   selectedFiles: new Set<string>(),
+  collections: [] as CollectionSummary[],
+  collectionsLoaded: false,
+  activeCollectionId: null as string | null,
+  collectionSaving: false,
+  relayTools: [] as RelayTool[],
   lastClickedSelectableIndex: -1,
   favorites: new Set<string>(),
   assetsCache: {} as Partial<Record<string, ProjectAssets>>,
@@ -385,6 +495,7 @@ function appTemplate(): string {
       </div>
     </header>
     <div class="menu-dropdown" id="menuDropdown" role="menu" hidden></div>
+    <div class="menu-dropdown relay-menu" id="relayMenu" role="menu" aria-label="接力动作" hidden></div>
 
     <div class="workspace" id="workspace">
       <nav class="rail" id="rail" aria-label="本机项目"></nav>
@@ -404,8 +515,10 @@ function appTemplate(): string {
               ${ICON_SEARCH}
               <input id="mediaSearch" type="search" placeholder="搜索产出、工作流、提示词…" aria-label="搜索产出" autocomplete="off" spellcheck="false"
                 style="flex:1;min-width:0;border:0;background:transparent;color:var(--ph-text);font-family:inherit;font-size:12px;outline:none;appearance:none;">
+              <button class="semantic-toggle" id="semanticToggle" type="button" aria-pressed="false" title="当前：关键词搜索 · 点击切换到语义搜索">关键词</button>
               <kbd>Ctrl K</kbd>
             </div>
+            <div class="semantic-status" id="semanticStatus" role="status" aria-live="polite" hidden></div>
 
             <div>
               <div class="group-label folder-head" id="folderHead"><span>文件夹</span></div>
@@ -415,8 +528,15 @@ function appTemplate(): string {
 
           <div class="filters-splitter" id="filtersSplitter" role="separator" aria-orientation="horizontal" aria-label="拖动调整上下栏高度"></div>
 
-          <div class="filters-bottom" id="filtersBottom">
+        <div class="filters-bottom" id="filtersBottom">
         <div class="dock-tabs filters-bottom-tabs"><button class="dock-tab active" type="button">索引</button></div>
+            <div class="collections-block">
+              <div class="group-label">
+                <span>收藏集</span>
+                <span class="tag-head-actions"><button class="link" id="collectionNewBtn" type="button" title="把选中的资源保存为收藏集">＋ 存为收藏集</button></span>
+              </div>
+              <div class="collections-list" id="collectionsList"><div class="wf-empty collection-empty">勾选资源后点上方按钮保存为收藏集</div></div>
+            </div>
             <div>
               <div class="group-label">
                 <span>标签</span>
@@ -458,6 +578,7 @@ function appTemplate(): string {
           </div>
           <button class="icon-btn" type="button" title="刷新资源" aria-label="刷新资源" data-action="refresh-assets">${ICON_REFRESH}</button>
           <button class="select" type="button" data-action="sort">最新优先 ${ICON_CHEVRON}</button>
+          <button class="select relay-btn" id="relayBtn" type="button" title="对选中资源执行接力动作" disabled>接力 ▾</button>
           <button class="icon-btn" type="button" title="网格密度" aria-label="网格密度" data-action="grid-density">${ICON_GRID}</button>
           <button class="btn editor" type="button" data-action="calibrate">手动校准标签</button>
         </div>
@@ -525,6 +646,16 @@ function appTemplate(): string {
       <div class="modal-actions"><button class="btn compact" id="customResCancel" type="button">取消</button><button class="btn compact primary" id="customResSave" type="button">添加</button></div>
     </div>
   </div>
+
+  <div class="modal-backdrop" id="collectionModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="collectionModalTitle">
+      <div class="modal-head"><b id="collectionModalTitle">存为收藏集</b><button class="icon-btn" id="collectionCloseBtn" type="button" aria-label="关闭">${ICON_CLOSE}</button></div>
+      <label class="field-label" for="collectionNameInput">收藏集名称<span>把当前选中的资源保存为一组</span></label>
+      <input class="field" id="collectionNameInput" maxlength="40" placeholder="收藏集名称，例如：客户A备选" autocomplete="off" spellcheck="false">
+      <div class="modal-hint">收藏集记录选中资源的路径，可在第三栏点击收藏集快速筛选；再次点击可取消筛选。</div>
+      <div class="modal-actions"><button class="btn compact" id="collectionCancelBtn" type="button">取消</button><button class="btn compact primary" id="collectionSaveBtn" type="button">保存</button></div>
+    </div>
+  </div>
   `;
 }
 
@@ -585,6 +716,7 @@ function allProjectDefs(): ProjectDef[] {
 }
 
 function applyProjectConfig(view: ProjectConfigView, rerender = true): void {
+  const prevAsset = state.project;
   const custom = (Array.isArray(view?.custom) ? view.custom : [])
     .filter((c) => c && typeof c.id === 'string' && typeof c.shortName === 'string' && typeof c.name === 'string' && c.shortName.trim() && c.name.trim())
     .map((c) => ({
@@ -614,10 +746,31 @@ function applyProjectConfig(view: ProjectConfigView, rerender = true): void {
       ?? state.customResources[0]?.id
       ?? '';
   }
+  if (state.project !== prevAsset) {
+    // 当前资源项目变化（被删除/隐藏后自动改选，或首次选中）：清理旧项目的检索、选择与收藏集激活态
+    state.search = '';
+    state.page = 0;
+    state.timeFilter = null;
+    state.mediaTagSelected = null;
+    state.lastClickedSelectableIndex = -1;
+    state.activeCollectionId = null;
+    state.currentFiles = [];
+    state.filesLoading = false;
+    state.filesMessage = '';
+    clearSemanticState();
+    state.selectedFiles.clear();
+    const searchInput = document.getElementById('mediaSearch') as HTMLInputElement | null;
+    if (searchInput) searchInput.value = '';
+    document.querySelectorAll<HTMLElement>('[data-time]').forEach((el) => el.classList.remove('on'));
+    closeRelayMenu();
+    renderCollections();
+    void scheduleWorkspaceSelectionSync();
+  }
   if (rerender) {
     renderRail();
     renderCol2(state.showProjectSettings ? false : true);
     renderFolderHead();
+    if (state.project !== prevAsset) renderMasonry();
   }
 }
 
@@ -836,6 +989,8 @@ async function confirmFolderPath(): Promise<void> {
   state.currentFolder[pid] = '';
   state.folderName[pid] = '根目录';
   state.selectedFiles.clear();
+  void scheduleWorkspaceSelectionSync();
+  clearSemanticState();
   state.lastClickedSelectableIndex = -1;
   state.page = 0;
   state.embedTagsCache[pid] = { indexed: 0, tags: [], byPath: {} };
@@ -843,6 +998,10 @@ async function confirmFolderPath(): Promise<void> {
   renderFolderHead();
   toast('路径已更新，正在映射…');
   await openProjectAssets(pid, true);
+  if (state.project === pid && state.semanticMode && state.search.trim()) {
+    scheduleSemanticSearch();
+    renderMasonry();
+  }
   await refreshEmbedTags(pid);
 }
 
@@ -1014,12 +1173,12 @@ function renderAgentPanelHtml(view: AgentConfigView | null): string {
         </section>
         <section class="agent-card" aria-labelledby="agentCardTags">
           <div class="agent-card-head">
-            <div><span class="agent-card-kicker">02 / 搜索标签</span><h3 id="agentCardTags">标签找资源</h3></div>
+            <div><span class="agent-card-kicker">02 / 检索与工作集</span><h3 id="agentCardTags">标签、语义与选中</h3></div>
             <span class="pill ${c.tagSearchEnabled ? 'run' : 'off'}">${c.tagSearchEnabled ? '已开放' : '已关闭'}</span>
           </div>
-          <p class="agent-desc">先定位标签，再返回真实文件路径；DSH 可直接预览图片或继续处理。</p>
+          <p class="agent-desc">按标签或自然语言找资源，也可读取界面当前选中与命名收藏集；结果均为真实文件路径。</p>
           <button class="agent-toggle${c.tagSearchEnabled ? ' on' : ''}" type="button" role="switch" aria-checked="${c.tagSearchEnabled}" data-action="agent-toggle" data-field="tagSearchEnabled">
-            <span class="agent-toggle-copy"><b>标签资源检索</b><small>标签 → 文件 · 已索引 ${Number(view.stats.resources) || 0} 条</small></span>
+            <span class="agent-toggle-copy"><b>资源检索与工作集</b><small>标签 / 语义 / 选中 → 文件 · 已索引 ${Number(view.stats.resources) || 0} 条</small></span>
             <span class="agent-switch" aria-hidden="true"><i></i></span>
           </button>
           <div class="agent-tag-search">
@@ -1251,7 +1410,11 @@ function switchAssetProject(pid: string): void {
   const search = document.getElementById('mediaSearch') as HTMLInputElement | null;
   if (search) search.value = '';
   document.querySelectorAll<HTMLElement>('[data-time]').forEach((el) => el.classList.remove('on'));
+  clearSemanticState();
+  state.activeCollectionId = null;
+  closeRelayMenu();
   state.selectedFiles.clear();
+  void scheduleWorkspaceSelectionSync();
   state.lastClickedSelectableIndex = -1;
   state.currentFiles = [];
   state.filesMessage = '';
@@ -1265,6 +1428,7 @@ function switchAssetProject(pid: string): void {
   renderFolderHead();
   renderMediaTags();
   renderFolders();
+  renderCollections();
   renderMasonry();
   void refreshEmbedTags(pid);
   void fetchTagDefs();
@@ -1333,6 +1497,28 @@ function renderEmbedSettingsHtml(): string {
     </div>`;
 }
 
+/* ---- 项目设置 · 接力工具配置 ---- */
+function relayToolListHtml(): string {
+  if (state.relayTools.length === 0) return '<div class="ps-hint relay-empty">还没有配置接力工具</div>';
+  return state.relayTools.map((t) => `
+    <div class="relay-tool-row">
+      <div class="relay-tool-main"><b title="${esc(t.name)}">${esc(t.name)}</b><small title="${esc(t.exe)}">${esc(t.exe)}</small></div>
+      <button class="ps-mini danger relay-tool-del" type="button" data-tool-id="${esc(t.id)}" title="删除工具">删除</button>
+    </div>`).join('');
+}
+
+function renderRelaySettingsHtml(): string {
+  return `
+    <div class="ps-section-head"><span>接力工具</span><small id="relayToolsCount">${state.relayTools.length} 个</small></div>
+    <div class="ps-add ps-relay">
+      <div class="ps-hint">配置常用外部程序，在资源卡右键菜单里可直接用它们打开选中文件</div>
+      <div class="relay-tool-list" id="relayToolList">${relayToolListHtml()}</div>
+      <label class="ps-label"><span>名称</span><input class="field ps-input" id="relayToolName" placeholder="名称，如 Blender" autocomplete="off" spellcheck="false" maxlength="40"></label>
+      <label class="ps-label"><span>可执行文件</span><input class="field ps-input" id="relayToolExe" placeholder="可执行文件绝对路径，如 C:\\Program Files\\Blender Foundation\\...\\blender.exe" autocomplete="off" spellcheck="false"></label>
+      <button class="btn compact primary" id="relayToolAddBtn" type="button">添加工具</button>
+    </div>`;
+}
+
 function renderProjectSettingsHtml(): string {
   const entries = state.projectConfig.custom;
   const rows = entries.map((e) => `
@@ -1365,6 +1551,7 @@ function renderProjectSettingsHtml(): string {
       ${rows}
       ${addForm}
       ${renderEmbedSettingsHtml()}
+      ${renderRelaySettingsHtml()}
     </div>`;
 }
 
@@ -1786,6 +1973,769 @@ function updateRetagButton(): void {
   btn.disabled = !show;
 }
 
+/* ============================================================
+ * 语义搜索（第三栏）
+ * ============================================================ */
+
+const KEYWORD_SEARCH_PLACEHOLDER = '搜索产出、工作流、提示词…';
+const SEMANTIC_SEARCH_PLACEHOLDER = '语义搜索：描述画面、声音或风格…';
+const SEMANTIC_DEBOUNCE_MS = 350;
+let semanticDebounceTimer: number | undefined;
+
+function updateSemanticStatus(): void {
+  const el = document.getElementById('semanticStatus');
+  if (!el) return;
+  if (!state.semanticMode) {
+    el.hidden = true;
+    el.textContent = '';
+    el.classList.remove('is-loading', 'is-error');
+    return;
+  }
+  const sem = state.semantic;
+  const query = state.search.trim();
+  let text = '';
+  if (sem.status === 'loading') {
+    text = '语义搜索中…（首次会加载本地模型，请稍候）';
+  } else if (sem.status === 'error') {
+    text = sem.message || '语义搜索失败';
+  } else if (sem.status === 'done') {
+    const returned = sem.order.length;
+    const total = typeof sem.total === 'number' && sem.total > returned ? sem.total : returned;
+    text = `语义命中 ${returned} 项`;
+    if (total > returned) text += ` · 显示前 ${returned} / ${total} 项`;
+  } else if (!query) {
+    text = '输入描述，跨整个项目进行语义搜索';
+  }
+  el.textContent = text;
+  el.hidden = text === '';
+  el.classList.toggle('is-loading', sem.status === 'loading');
+  el.classList.toggle('is-error', sem.status === 'error');
+}
+
+function updateSemanticToggleUI(): void {
+  const btn = document.getElementById('semanticToggle');
+  const search = document.getElementById('mediaSearch') as HTMLInputElement | null;
+  const on = state.semanticMode;
+  if (btn) {
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.textContent = on ? '语义' : '关键词';
+    btn.title = on ? '当前：语义搜索 · 点击切回关键词搜索' : '当前：关键词搜索 · 点击切换到语义搜索';
+  }
+  if (search) {
+    search.placeholder = on ? SEMANTIC_SEARCH_PLACEHOLDER : KEYWORD_SEARCH_PLACEHOLDER;
+    search.setAttribute('aria-label', on ? '语义搜索资源' : '搜索产出');
+  }
+  updateSemanticStatus();
+}
+
+/** 取消队列中的防抖请求，并让在途响应的 token 失效；语义状态回到 idle */
+function clearSemanticState(): void {
+  if (semanticDebounceTimer !== undefined) {
+    window.clearTimeout(semanticDebounceTimer);
+    semanticDebounceTimer = undefined;
+  }
+  state.semantic.seq += 1;
+  state.semantic.status = 'idle';
+  state.semantic.query = '';
+  state.semantic.order = [];
+  state.semantic.byPath = {};
+  state.semantic.message = undefined;
+  state.semantic.total = undefined;
+  state.semanticRev += 1;
+}
+
+/** 语义模式输入变化：旧结果立即失效，有词时 350ms 后发起请求 */
+function scheduleSemanticSearch(): void {
+  if (semanticDebounceTimer !== undefined) {
+    window.clearTimeout(semanticDebounceTimer);
+    semanticDebounceTimer = undefined;
+  }
+  const query = state.search.trim();
+  const seq = state.semantic.seq + 1;
+  state.semantic.seq = seq;
+  state.semantic.query = query;
+  state.semantic.order = [];
+  state.semantic.byPath = {};
+  state.semantic.message = undefined;
+  state.semantic.total = undefined;
+  state.semanticRev += 1;
+  if (!query) {
+    state.semantic.status = 'idle';
+    return;
+  }
+  const search = getApi()?.semanticSearch;
+  if (typeof search !== 'function') {
+    state.semantic.status = 'error';
+    state.semantic.message = '当前版本不支持语义搜索';
+    return;
+  }
+  state.semantic.status = 'loading';
+  const projectId = state.project;
+  semanticDebounceTimer = window.setTimeout(() => {
+    semanticDebounceTimer = undefined;
+    void runSemanticSearch(projectId, query, seq);
+  }, SEMANTIC_DEBOUNCE_MS);
+}
+
+async function runSemanticSearch(projectId: string, query: string, seq: number): Promise<void> {
+  const stillCurrent = (): boolean =>
+    state.semanticMode
+    && state.project === projectId
+    && state.semantic.seq === seq
+    && state.search.trim() === query;
+  if (!stillCurrent()) return;
+  const search = getApi()?.semanticSearch;
+  if (typeof search !== 'function') {
+    state.semantic.status = 'error';
+    state.semantic.message = '当前版本不支持语义搜索';
+    state.semantic.order = [];
+    state.semantic.byPath = {};
+    state.semantic.total = undefined;
+    state.semanticRev += 1;
+    renderMasonry();
+    return;
+  }
+  try {
+    const res = await search({ projectId, query, limit: 80 });
+    // 旧响应（token / 项目 / 查询词已变）直接丢弃
+    if (!stillCurrent()) return;
+    if (!res || res.ok === false) {
+      state.semantic.status = 'error';
+      state.semantic.message = (res && res.message) || '语义搜索失败';
+      state.semantic.order = [];
+      state.semantic.byPath = {};
+      state.semantic.total = undefined;
+    } else {
+      const results = Array.isArray(res.results) ? res.results.filter((r) => !!r && typeof r.path === 'string') : [];
+      const byPath: Record<string, SemanticSearchHit> = {};
+      for (const hit of results) {
+        if (!byPath[hit.path]) byPath[hit.path] = hit;
+      }
+      state.semantic.status = 'done';
+      state.semantic.query = query;
+      state.semantic.order = results.map((r) => r.path);
+      state.semantic.byPath = byPath;
+      state.semantic.total = typeof res.total === 'number' && Number.isFinite(res.total) ? res.total : results.length;
+      state.semantic.message = undefined;
+    }
+  } catch {
+    if (!stillCurrent()) return;
+    state.semantic.status = 'error';
+    state.semantic.message = '语义搜索失败';
+    state.semantic.order = [];
+    state.semantic.byPath = {};
+    state.semantic.total = undefined;
+  }
+  state.semanticRev += 1;
+  renderMasonry();
+}
+
+function toggleSemanticMode(): void {
+  const searchEl = document.getElementById('mediaSearch') as HTMLInputElement | null;
+  state.page = 0;
+  if (state.semanticMode) {
+    // 语义 → 关键词：清空语义状态，按当前输入词恢复原关键词过滤
+    state.semanticMode = false;
+    clearSemanticState();
+    updateSemanticToggleUI();
+    renderMasonry();
+    return;
+  }
+  // 关键词 → 语义
+  state.semanticMode = true;
+  updateSemanticToggleUI();
+  const pid = state.project;
+  const query = state.search;
+  if (currentFolderPath(pid) !== '') {
+    // 先回到全项目根目录（selectFolder 会清空搜索词与语义状态），完成后再恢复搜索词并发起语义请求
+    void (async () => {
+      await selectFolder(pid, '', '根目录');
+      if (!state.semanticMode || state.project !== pid) return;
+      state.search = query;
+      if (searchEl) searchEl.value = query;
+      state.page = 0;
+      scheduleSemanticSearch();
+      renderMasonry();
+    })();
+  } else {
+    scheduleSemanticSearch();
+    renderMasonry();
+  }
+}
+
+/* ============================================================
+ * 共享工作集：选中同步 + 收藏集
+ * ============================================================ */
+
+let workspaceSelectionTimer: number | undefined;
+let workspaceSelectionPending: {
+  projectId: string;
+  paths: string[];
+  resolvers: Array<() => void>;
+} | null = null;
+
+/** 立即把最新选择快照发给主进程；失败静默，只负责兑现等待中的 Promise */
+function flushWorkspaceSelectionSync(): Promise<void> {
+  if (workspaceSelectionTimer !== undefined) {
+    window.clearTimeout(workspaceSelectionTimer);
+    workspaceSelectionTimer = undefined;
+  }
+  const pending = workspaceSelectionPending;
+  workspaceSelectionPending = null;
+  if (!pending) return Promise.resolve();
+  const done = (): void => { pending.resolvers.forEach((resolve) => resolve()); };
+  const setSelection = getApi()?.workspaceSetSelection;
+  if (typeof setSelection !== 'function') {
+    done();
+    return Promise.resolve();
+  }
+  try {
+    const req = setSelection({ projectId: pending.projectId, paths: pending.paths });
+    return Promise.resolve(req)
+      .catch(() => undefined)
+      .then(() => { done(); });
+  } catch {
+    done();
+    return Promise.resolve();
+  }
+}
+
+/** 选中变化后 80ms 防抖同步（合并多次变更，只发最后一次快照）；返回的 Promise 在发送完成后兑现 */
+function scheduleWorkspaceSelectionSync(): Promise<void> {
+  const api = getApi();
+  if (!api || typeof api.workspaceSetSelection !== 'function') return Promise.resolve();
+  if (workspaceSelectionTimer !== undefined) window.clearTimeout(workspaceSelectionTimer);
+  if (!workspaceSelectionPending) workspaceSelectionPending = { projectId: state.project, paths: [], resolvers: [] };
+  const pending = workspaceSelectionPending;
+  pending.projectId = state.project;
+  pending.paths = Array.from(state.selectedFiles);
+  const promise = new Promise<void>((resolve) => { pending.resolvers.push(resolve); });
+  workspaceSelectionTimer = window.setTimeout(() => {
+    workspaceSelectionTimer = undefined;
+    void flushWorkspaceSelectionSync();
+  }, 80);
+  return promise;
+}
+
+function normalizeCollectionList(input: unknown): CollectionSummary[] {
+  if (!Array.isArray(input)) return [];
+  const out: CollectionSummary[] = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') continue;
+    const c = raw as Partial<CollectionSummary>;
+    if (typeof c.id !== 'string' || !c.id || typeof c.name !== 'string') continue;
+    const paths = Array.isArray(c.paths) ? c.paths.filter((p): p is string => typeof p === 'string') : [];
+    out.push({
+      id: c.id,
+      name: c.name,
+      count: typeof c.count === 'number' && Number.isFinite(c.count) ? c.count : paths.length,
+      createdAt: typeof c.createdAt === 'string' ? c.createdAt : '',
+      updatedAt: typeof c.updatedAt === 'string' ? c.updatedAt : '',
+      paths,
+    });
+  }
+  return out;
+}
+
+function renderCollections(): void {
+  const list = document.getElementById('collectionsList');
+  if (!list) return;
+  if (state.collections.length === 0) {
+    list.innerHTML = '<div class="wf-empty collection-empty">勾选资源后点上方按钮保存为收藏集</div>';
+    return;
+  }
+  list.innerHTML = state.collections.map((c) => {
+    const on = c.id === state.activeCollectionId;
+    const count = typeof c.count === 'number' ? c.count : (c.paths?.length ?? 0);
+    return `<div class="collection-item${on ? ' on' : ''}" data-collection-id="${esc(c.id)}">
+      <button class="collection-pick${on ? ' on' : ''}" type="button" aria-pressed="${on}" title="${esc(c.name)} · ${count} 项">
+        <span class="collection-name">${esc(c.name)}</span>
+        <span class="collection-count">${count} 项</span>
+      </button>
+      <button class="collection-del" type="button" title="删除收藏集" aria-label="删除收藏集 ${esc(c.name)}">×</button>
+    </div>`;
+  }).join('');
+}
+
+async function loadCollections(): Promise<void> {
+  const listFn = getApi()?.collectionsList;
+  if (typeof listFn !== 'function') {
+    state.collections = [];
+    state.collectionsLoaded = true;
+    renderCollections();
+    return;
+  }
+  try {
+    const res = await listFn();
+    if (res && res.ok && Array.isArray(res.collections)) {
+      state.collections = normalizeCollectionList(res.collections);
+    }
+  } catch {
+    /* 读取失败时保留现有列表（启动时为空），不打扰用户 */
+  }
+  state.collectionsLoaded = true;
+  const active = state.activeCollectionId;
+  if (active && !state.collections.some((c) => c.id === active)) {
+    state.activeCollectionId = null;
+    state.page = 0;
+    renderMasonry();
+  }
+  renderCollections();
+  // 列表刷新后收藏集内容可能变化：激活中时重算一次当前可见列表
+  if (state.activeCollectionId) renderMasonry();
+}
+
+function toggleCollection(id: string): void {
+  if (!state.collections.some((c) => c.id === id)) return;
+  state.activeCollectionId = state.activeCollectionId === id ? null : id;
+  state.page = 0;
+  renderCollections();
+  renderMasonry();
+}
+
+function openCollectionModal(): void {
+  if (state.selectedFiles.size === 0) {
+    toast('先在资源区勾选要加入收藏集的资源');
+    return;
+  }
+  const modal = document.getElementById('collectionModal');
+  if (!modal) return;
+  closeRelayMenu();
+  modal.hidden = false;
+  const input = document.getElementById('collectionNameInput') as HTMLInputElement | null;
+  if (input) {
+    input.value = '';
+    input.focus();
+  }
+}
+
+function closeCollectionModal(): void {
+  const modal = document.getElementById('collectionModal');
+  if (modal) modal.hidden = true;
+}
+
+async function saveCollectionFromModal(): Promise<void> {
+  if (state.collectionSaving) return;
+  const input = document.getElementById('collectionNameInput') as HTMLInputElement | null;
+  const name = (input?.value ?? '').trim();
+  if (!name) {
+    toast('请输入收藏集名称');
+    input?.focus();
+    return;
+  }
+  if (state.selectedFiles.size === 0) {
+    toast('先在资源区勾选要加入收藏集的资源');
+    return;
+  }
+  const createFn = getApi()?.collectionCreate;
+  if (typeof createFn !== 'function') {
+    toast('当前版本不支持收藏集');
+    return;
+  }
+  state.collectionSaving = true;
+  const btn = document.getElementById('collectionSaveBtn') as HTMLButtonElement | null;
+  if (btn) btn.disabled = true;
+  try {
+    // 先把当前选择同步给主进程，再创建收藏集，避免主进程拿到旧选择
+    await scheduleWorkspaceSelectionSync();
+    const res = await createFn(name);
+    if (!res || !res.ok) {
+      toast((res && res.message) || '保存收藏集失败');
+      input?.focus();
+      return;
+    }
+    const created = res.collection;
+    if (Array.isArray(res.collections)) {
+      state.collections = normalizeCollectionList(res.collections);
+    } else if (created) {
+      state.collections = [...state.collections.filter((c) => c.id !== created.id), created];
+    } else {
+      await loadCollections();
+    }
+    state.collectionsLoaded = true;
+    renderCollections();
+    closeCollectionModal();
+    toast(`已保存收藏集「${created?.name || name}」`);
+    renderMasonry();
+  } catch {
+    toast('保存收藏集失败');
+  } finally {
+    state.collectionSaving = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function deleteCollection(id: string): Promise<void> {
+  const target = state.collections.find((c) => c.id === id);
+  if (!target) return;
+  const deleteFn = getApi()?.collectionDelete;
+  if (typeof deleteFn !== 'function') {
+    toast('当前版本不支持收藏集');
+    return;
+  }
+  try {
+    const res = await deleteFn(id);
+    if (!res || !res.ok) {
+      toast((res && res.message) || '删除收藏集失败');
+      return;
+    }
+    if (Array.isArray(res.collections)) {
+      state.collections = normalizeCollectionList(res.collections);
+    } else {
+      state.collections = state.collections.filter((c) => c.id !== id);
+    }
+    if (state.activeCollectionId && !state.collections.some((c) => c.id === state.activeCollectionId)) {
+      state.activeCollectionId = null;
+      state.page = 0;
+    }
+    renderCollections();
+    renderMasonry();
+    toast(`已删除收藏集「${target.name}」`);
+  } catch {
+    toast('删除收藏集失败');
+  }
+}
+
+/* ============================================================
+ * 接力动作：工具配置 + 自定义菜单 + 复制清单
+ * ============================================================ */
+
+function sanitizeRelayTools(input: unknown): RelayTool[] {
+  if (!Array.isArray(input)) return [];
+  const out: RelayTool[] = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== 'object') continue;
+    const t = raw as Partial<RelayTool>;
+    if (typeof t.id !== 'string' || !t.id || typeof t.name !== 'string' || typeof t.exe !== 'string') continue;
+    out.push({
+      id: t.id,
+      name: t.name,
+      exe: t.exe,
+      args: Array.isArray(t.args) ? t.args.filter((a): a is string => typeof a === 'string') : undefined,
+    });
+  }
+  return out;
+}
+
+function updateRelayToolsListDom(): void {
+  const list = document.getElementById('relayToolList');
+  if (list) list.innerHTML = relayToolListHtml();
+  const count = document.getElementById('relayToolsCount');
+  if (count) count.textContent = `${state.relayTools.length} 个`;
+  // 菜单若正开着，工具配置变化后需重开才能看到新列表；直接关闭避免点到旧项
+  closeRelayMenu();
+}
+
+async function loadRelayTools(): Promise<void> {
+  const getConfig = getApi()?.relayGetConfig;
+  if (typeof getConfig !== 'function') {
+    state.relayTools = [];
+    return;
+  }
+  try {
+    const res = await getConfig();
+    if (res && res.ok && Array.isArray(res.tools)) {
+      state.relayTools = sanitizeRelayTools(res.tools);
+    }
+  } catch {
+    /* 容错：读取失败按未配置工具处理 */
+  }
+  // 只原地刷新工具列表 DOM，不整栏重绘，避免冲掉用户正在填写的其它设置
+  const list = document.getElementById('relayToolList');
+  if (list) {
+    list.innerHTML = relayToolListHtml();
+    const count = document.getElementById('relayToolsCount');
+    if (count) count.textContent = `${state.relayTools.length} 个`;
+  }
+}
+
+function newRelayToolId(): string {
+  let id = '';
+  do {
+    id = `tool-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5).padEnd(3, '0')}`;
+  } while (state.relayTools.some((t) => t.id === id));
+  return id;
+}
+
+async function addRelayToolFromForm(): Promise<void> {
+  const nameEl = document.getElementById('relayToolName') as HTMLInputElement | null;
+  const exeEl = document.getElementById('relayToolExe') as HTMLInputElement | null;
+  const name = (nameEl?.value ?? '').trim();
+  const exe = (exeEl?.value ?? '').trim();
+  if (!name) {
+    toast('请填写工具名称');
+    nameEl?.focus();
+    return;
+  }
+  if (!exe) {
+    toast('请填写可执行文件路径');
+    exeEl?.focus();
+    return;
+  }
+  const saveConfig = getApi()?.relaySaveConfig;
+  if (typeof saveConfig !== 'function') {
+    toast('当前版本不支持配置接力工具');
+    return;
+  }
+  const next = [...state.relayTools, { id: newRelayToolId(), name, exe }];
+  try {
+    const res = await saveConfig({ tools: next });
+    if (!res || !res.ok) {
+      toast((res && res.message) || '添加工具失败');
+      return;
+    }
+    state.relayTools = Array.isArray(res.tools) ? sanitizeRelayTools(res.tools) : next;
+    updateRelayToolsListDom();
+    if (nameEl) nameEl.value = '';
+    if (exeEl) exeEl.value = '';
+    toast('已添加工具');
+  } catch {
+    toast('添加工具失败');
+  }
+}
+
+async function deleteRelayTool(id: string): Promise<void> {
+  const target = state.relayTools.find((t) => t.id === id);
+  if (!target) return;
+  const saveConfig = getApi()?.relaySaveConfig;
+  if (typeof saveConfig !== 'function') {
+    toast('当前版本不支持配置接力工具');
+    return;
+  }
+  const next = state.relayTools.filter((t) => t.id !== id);
+  try {
+    const res = await saveConfig({ tools: next });
+    if (!res || !res.ok) {
+      toast((res && res.message) || '删除工具失败');
+      return;
+    }
+    state.relayTools = Array.isArray(res.tools) ? sanitizeRelayTools(res.tools) : next;
+    updateRelayToolsListDom();
+    toast(`已删除工具：${target.name}`);
+  } catch {
+    toast('删除工具失败');
+  }
+}
+
+let relayMenuPaths: string[] = [];
+
+function relayMenuHtml(count: number): string {
+  const toolItems = state.relayTools.map((t) => `<button class="menu-item" type="button" role="menuitem" data-relay-action="tool" data-relay-tool-id="${esc(t.id)}"><span>用 ${esc(t.name)} 打开</span></button>`).join('');
+  return `
+    <div class="relay-menu-head">接力 · ${count} 项</div>
+    <button class="menu-item" type="button" role="menuitem" data-relay-action="open-default"><span>用系统默认应用打开</span></button>
+    <button class="menu-item" type="button" role="menuitem" data-relay-action="reveal"><span>在资源管理器中显示</span></button>
+    ${toolItems ? `<div class="relay-menu-sep" role="separator"></div>${toolItems}` : ''}
+    <div class="relay-menu-sep" role="separator"></div>
+    <button class="menu-item" type="button" role="menuitem" data-relay-action="copy-paths"><span>复制绝对路径</span></button>
+    <button class="menu-item" type="button" role="menuitem" data-relay-action="copy-rel-paths"><span>复制相对路径</span></button>
+    <button class="menu-item" type="button" role="menuitem" data-relay-action="copy-md"><span>复制为 AI 清单（Markdown）</span></button>
+    <button class="menu-item" type="button" role="menuitem" data-relay-action="copy-json"><span>复制为 JSON 清单</span></button>`;
+}
+
+/** 以视口坐标打开接力菜单（用于按钮锚点与右键）；超出视口时自动收回边界内 */
+function openRelayMenu(paths: string[], x: number, y: number): void {
+  const menu = document.getElementById('relayMenu');
+  if (!menu) return;
+  const unique = Array.from(new Set(paths.filter((p) => typeof p === 'string' && p.length > 0)));
+  if (unique.length === 0) {
+    toast('请先选择要接力的资源');
+    return;
+  }
+  relayMenuPaths = unique;
+  closeAppMenu();
+  menu.innerHTML = relayMenuHtml(unique.length);
+  menu.style.left = '0px';
+  menu.style.top = '0px';
+  menu.hidden = false;
+  const rect = menu.getBoundingClientRect();
+  const margin = 6;
+  const maxLeft = Math.max(margin, window.innerWidth - rect.width - margin);
+  const maxTop = Math.max(margin, window.innerHeight - rect.height - margin);
+  const left = Math.min(Math.max(margin, x), maxLeft);
+  const top = Math.min(Math.max(margin, y), maxTop);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+}
+
+function closeRelayMenu(): void {
+  const menu = document.getElementById('relayMenu');
+  if (menu) menu.hidden = true;
+  relayMenuPaths = [];
+}
+
+/** 当前选中且仍可见的合法文件（接力按钮与右键菜单共用） */
+function selectedRelayFiles(): MediaFile[] {
+  return visibleMediaFiles().filter((f) => state.selectedFiles.has(f.path));
+}
+
+/** 右键卡片：若该卡在选中集合内则接力全部有效选中项，否则只接力该卡（不改变当前选择） */
+function relayPathsForCard(cardPath: string): string[] {
+  const selected = selectedRelayFiles();
+  if (selected.some((f) => f.path === cardPath)) return selected.map((f) => f.path);
+  return cardPath ? [cardPath] : [];
+}
+
+function relayProjectRoot(): string {
+  return state.assetsCache[state.project]?.root || displayRootPath(state.project) || '';
+}
+
+function relayRelativePath(filePath: string, root: string): string {
+  let rel = filePath;
+  const normRoot = root.replace(/[\\/]+$/, '');
+  if (normRoot && filePath.length > normRoot.length && filePath.slice(0, normRoot.length).toLowerCase() === normRoot.toLowerCase()) {
+    const next = filePath.charAt(normRoot.length);
+    if (next === '\\' || next === '/') rel = filePath.slice(normRoot.length);
+  } else if (normRoot && filePath.length === normRoot.length && filePath.toLowerCase() === normRoot.toLowerCase()) {
+    rel = '';
+  }
+  return rel.replace(/^[\\/]+/, '');
+}
+
+interface RelayItemInfo {
+  file?: MediaFile;
+  name: string;
+  relativePath: string;
+  tags: string[];
+}
+
+function relayItemInfo(path: string): RelayItemInfo {
+  const file = findMediaByPath(path);
+  const root = relayProjectRoot();
+  const name = file?.name || path.split(/[\\/]/).pop() || path;
+  const tags = (file ? tagsForPath(state.project, file.path) : []).map((t) => (t.startsWith('#') ? t : `#${t}`));
+  return { file, name, relativePath: relayRelativePath(file?.path || path, root), tags };
+}
+
+function buildRelayMarkdown(paths: string[]): string {
+  const projectTitle = getAssetDef(state.project)?.title || state.project || '当前项目';
+  const lines: string[] = [`# ${projectTitle} · 素材清单（${paths.length} 项）`];
+  for (const p of paths) {
+    const info = relayItemInfo(p);
+    const file = info.file;
+    const kind = file?.kind ?? '';
+    const sizeText = file && file.size ? `, ${formatSize(file.size)}` : '';
+    const tagsText = info.tags.length ? ` — ${info.tags.join(' ')}` : '';
+    lines.push(`- ${info.relativePath} — ${kind}${sizeText}${tagsText}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function buildRelayJson(paths: string[]): string {
+  const projectId = state.project;
+  const projectName = getAssetDef(state.project)?.title || '';
+  const items = paths.map((p) => {
+    const info = relayItemInfo(p);
+    const file = info.file;
+    return {
+      projectId,
+      projectName,
+      name: info.name,
+      relativePath: info.relativePath,
+      path: p,
+      kind: file?.kind ?? '',
+      size: file?.size ?? 0,
+      mtime: file?.mtime,
+      tags: info.tags,
+    };
+  });
+  return JSON.stringify(items, null, 2);
+}
+
+async function copyRelayText(text: string, okMessage: string): Promise<void> {
+  const copyText = getApi()?.copyText;
+  if (typeof copyText !== 'function') {
+    toast('当前版本不支持复制');
+    return;
+  }
+  try {
+    const ok = await copyText(text);
+    toast(ok ? okMessage : '复制失败');
+  } catch {
+    toast('复制失败');
+  }
+}
+
+async function relayOpenDefaultAction(paths: string[]): Promise<void> {
+  const api = getApi();
+  const openDefault = api?.relayOpenDefault;
+  if (typeof openDefault === 'function') {
+    try {
+      const res = await openDefault(paths);
+      if (!res || !res.ok) toast((res && res.message) || '打开失败');
+    } catch {
+      toast('打开失败');
+    }
+    return;
+  }
+  // 旧版回退：逐条走已有的 openAssetPath
+  const openPath = api?.openAssetPath;
+  if (typeof openPath !== 'function') {
+    toast('当前版本不支持接力打开');
+    return;
+  }
+  for (const p of paths) {
+    try {
+      const res = await openPath(p);
+      if (!res || !res.ok) toast((res && res.message) || '打开失败');
+    } catch {
+      toast('打开失败');
+    }
+  }
+}
+
+async function relayRevealAction(paths: string[]): Promise<void> {
+  const reveal = getApi()?.relayReveal;
+  if (typeof reveal !== 'function') {
+    toast('当前版本不支持在资源管理器中显示');
+    return;
+  }
+  try {
+    const res = await reveal(paths);
+    if (!res || !res.ok) toast((res && res.message) || '无法在资源管理器中显示');
+  } catch {
+    toast('无法在资源管理器中显示');
+  }
+}
+
+async function relayOpenWithAction(toolId: string, paths: string[]): Promise<void> {
+  const tool = state.relayTools.find((t) => t.id === toolId);
+  const openWith = getApi()?.relayOpenWith;
+  if (typeof openWith !== 'function') {
+    toast('当前版本不支持用外部工具打开');
+    return;
+  }
+  try {
+    const res = await openWith(toolId, paths);
+    if (!res || !res.ok) toast((res && res.message) || `无法用「${tool?.name || '所选工具'}」打开`);
+  } catch {
+    toast('接力打开失败');
+  }
+}
+
+function runRelayAction(action: string, toolId: string, paths: string[]): void {
+  closeRelayMenu();
+  if (!action || paths.length === 0) return;
+  if (action === 'open-default') {
+    void relayOpenDefaultAction(paths);
+  } else if (action === 'reveal') {
+    void relayRevealAction(paths);
+  } else if (action === 'tool') {
+    if (toolId) void relayOpenWithAction(toolId, paths);
+  } else if (action === 'copy-paths') {
+    void copyRelayText(paths.join('\n'), `已复制 ${paths.length} 条绝对路径`);
+  } else if (action === 'copy-rel-paths') {
+    const root = relayProjectRoot();
+    const text = paths.map((p) => relayRelativePath(findMediaByPath(p)?.path || p, root)).join('\n');
+    void copyRelayText(text, `已复制 ${paths.length} 条相对路径`);
+  } else if (action === 'copy-md') {
+    void copyRelayText(buildRelayMarkdown(paths), `已复制 AI 清单（${paths.length} 项）`);
+  } else if (action === 'copy-json') {
+    void copyRelayText(buildRelayJson(paths), `已复制 JSON 清单（${paths.length} 项）`);
+  }
+}
+
 function isTagDefModalOpen(): boolean {
   const el = document.getElementById('tagDefModal');
   return !!el && !(el as HTMLElement).hidden;
@@ -2020,7 +2970,14 @@ function fileExt(name: string): string {
 }
 
 function findMediaByPath(path: string): MediaFile | undefined {
-  return state.currentFiles.find((f) => f.path === path);
+  const direct = state.currentFiles.find((f) => f.path === path);
+  if (direct) return direct;
+  // 语义结果可能来自尚未加载的子文件夹：从命中项构造 MediaFile，保证预览/接力仍可用。
+  const hit = state.semanticMode ? state.semantic.byPath[path] : undefined;
+  if (hit) {
+    return { name: hit.name, path: hit.path, url: hit.url || '', kind: hit.kind, size: hit.size, mtime: Date.parse(hit.mtime) || 0 };
+  }
+  return undefined;
 }
 
 function currentFolderPath(pid: string): string {
@@ -2046,6 +3003,11 @@ interface VisibleMediaCache {
   favoritesRev: number;
   tagsRef: EmbedTagsResult | undefined;
   bucket: number;
+  /** 当前是否处于「语义模式且有关键词」：语义结果由独立 revision 驱动缓存失效 */
+  semanticActive: boolean;
+  semanticRev: number;
+  collectionId: string | null;
+  collectionRef: CollectionSummary | undefined;
   list: MediaFile[];
 }
 let visibleMediaCache: VisibleMediaCache | null = null;
@@ -2059,6 +3021,9 @@ function visibleMediaFiles(): MediaFile[] {
   const tagsRef = state.embedTagsCache[state.project];
   // 时间筛选是相对当前时刻的；用 5 秒桶保证跨边界时会刷新，其余情况零成本命中。
   const bucket = tf && tf !== '收藏' ? Math.floor(now / 5000) : 0;
+  const semanticActive = state.semanticMode && q !== '';
+  const collectionId = state.activeCollectionId;
+  const collection = collectionId ? state.collections.find((c) => c.id === collectionId) : undefined;
   const cached = visibleMediaCache;
   if (
     cached
@@ -2070,29 +3035,74 @@ function visibleMediaFiles(): MediaFile[] {
     && cached.favoritesRev === favoritesRev
     && cached.tagsRef === tagsRef
     && cached.bucket === bucket
+    && cached.semanticActive === semanticActive
+    && cached.semanticRev === state.semanticRev
+    && cached.collectionId === collectionId
+    && cached.collectionRef === collection
   ) return cached.list;
-  const list = state.currentFiles.filter((f) => {
-    if (!isMediaKind(f)) return false;
-    if (q) {
-      let lower = lowerNameCache.get(f);
-      if (!lower) {
-        lower = { name: f.name.toLowerCase(), path: f.path.toLowerCase() };
-        lowerNameCache.set(f, lower);
+  let list: MediaFile[];
+  if (semanticActive) {
+    // 语义模式：按分数顺序把 semantic.order 映射为可渲染的 MediaFile（结果可跨子目录，不限于当前已加载文件）；
+    // 忽略关键词文本 / 时间 / 标签筛选
+    if (state.semantic.status !== 'done') {
+      list = [];
+    } else {
+      const loadedByPath = new Map<string, MediaFile>();
+      for (const f of state.currentFiles) loadedByPath.set(f.path, f);
+      const hits: MediaFile[] = [];
+      const seen = new Set<string>();
+      for (const path of state.semantic.order) {
+        if (seen.has(path)) continue;
+        seen.add(path);
+        const hit = state.semantic.byPath[path];
+        if (!hit) continue;
+        const loaded = loadedByPath.get(path);
+        hits.push(loaded ?? {
+          name: hit.name,
+          path: hit.path,
+          url: hit.url || '',
+          kind: hit.kind,
+          size: hit.size,
+          mtime: Date.parse(hit.mtime) || 0,
+        });
       }
-      if (!(lower.name.includes(q) || lower.path.includes(q))) return false;
-    }
-    if (tf) {
-      if (tf === '收藏') {
-        if (!state.favorites.has(f.path)) return false;
+      if (collectionId !== null) {
+        // 语义结果与收藏集同时激活：收藏集作为额外过滤
+        const allowed = new Set(collection?.paths ?? []);
+        list = hits.filter((f) => allowed.has(f.path));
       } else {
-        const lim = MEDIA_TIME_LIMITS[tf] ?? 0;
-        const t = toMs(f.mtime);
-        if (!(lim > 0) || !t || now - t > lim) return false;
+        list = hits;
       }
     }
-    if (mt && !tagsForPath(state.project, f.path).includes(mt)) return false;
-    return true;
-  });
+  } else {
+    list = state.currentFiles.filter((f) => {
+      if (!isMediaKind(f)) return false;
+      if (q) {
+        let lower = lowerNameCache.get(f);
+        if (!lower) {
+          lower = { name: f.name.toLowerCase(), path: f.path.toLowerCase() };
+          lowerNameCache.set(f, lower);
+        }
+        if (!(lower.name.includes(q) || lower.path.includes(q))) return false;
+      }
+      if (tf) {
+        if (tf === '收藏') {
+          if (!state.favorites.has(f.path)) return false;
+        } else {
+          const lim = MEDIA_TIME_LIMITS[tf] ?? 0;
+          const t = toMs(f.mtime);
+          if (!(lim > 0) || !t || now - t > lim) return false;
+        }
+      }
+      if (mt && !tagsForPath(state.project, f.path).includes(mt)) return false;
+      return true;
+    });
+    if (collectionId !== null) {
+      // 收藏集不属于当前项目时 paths 自然对不上，返回 0 条
+      const allowed = new Set(collection?.paths ?? []);
+      list = list.filter((f) => allowed.has(f.path));
+    }
+  }
   visibleMediaCache = {
     source: state.currentFiles,
     project: state.project,
@@ -2102,6 +3112,10 @@ function visibleMediaFiles(): MediaFile[] {
     favoritesRev,
     tagsRef,
     bucket,
+    semanticActive,
+    semanticRev: state.semanticRev,
+    collectionId,
+    collectionRef: collection,
     list,
   };
   return list;
@@ -2257,11 +3271,14 @@ async function selectFolder(pid: string, folderPath: string, folderName: string)
   state.currentFolder[pid] = folderPath;
   state.folderName[pid] = folderName || (folderPath === '' ? '根目录' : folderPath.split(/[\\/]/).pop() || '');
   state.selectedFiles.clear();
+  closeRelayMenu();
+  void scheduleWorkspaceSelectionSync();
   state.lastClickedSelectableIndex = -1;
   state.search = '';
   state.page = 0;
   const search = document.getElementById('mediaSearch') as HTMLInputElement | null;
   if (search) search.value = '';
+  clearSemanticState();
   renderFolders();
   await loadCurrentFolderFiles(pid);
 }
@@ -2488,6 +3505,7 @@ function renderMasonry(): void {
   const masonry = document.getElementById('masonry');
   if (!masonry) return;
   masonry.style.gridTemplateColumns = `repeat(${state.gridColumns}, minmax(0, 1fr))`;
+  updateSemanticStatus();
   masonryImgObserver?.disconnect();
   masonryImgObserver = null;
   clearHoverTimer();
@@ -2517,7 +3535,22 @@ function renderMasonry(): void {
   }
   const visible = visibleMediaFiles();
   if (visible.length === 0) {
-    masonry.innerHTML = '<div class="wf-empty" style="column-span:all">此文件夹暂无支持展示的资源</div>';
+    let emptyText = '此文件夹暂无支持展示的资源';
+    const semanticOn = state.semanticMode && state.search.trim() !== '';
+    if (semanticOn) {
+      if (state.semantic.status === 'loading') {
+        emptyText = '语义搜索中… 首次会加载本地模型，请稍候';
+      } else if (state.semantic.status === 'error') {
+        emptyText = state.semantic.message || '语义搜索失败';
+      } else if (state.semantic.status === 'done') {
+        emptyText = state.activeCollectionId ? '该收藏集在当前项目没有资源' : '没有找到与描述相符的资源，换个说法试试';
+      } else {
+        emptyText = '输入画面、声音或风格的描述，开始语义搜索';
+      }
+    } else if (state.activeCollectionId) {
+      emptyText = '该收藏集在当前项目没有资源';
+    }
+    masonry.innerHTML = `<div class="wf-empty" style="column-span:all">${esc(emptyText)}</div>`;
     updateSelectionStatus(visible);
     return;
   }
@@ -2554,6 +3587,9 @@ function updateSelectionStatus(visible: MediaFile[]): void {
   const n = Array.from(state.selectedFiles).filter((path) => valid.has(path)).length;
   const statusSel = document.getElementById('statusSel');
   if (statusSel) statusSel.textContent = `${state.gridColumns} 列 · ${visible.length} 项 · 已选 ${n} 项`;
+  // 接力按钮：没有当前可见的有效选中项时禁用
+  const relayBtn = document.getElementById('relayBtn') as HTMLButtonElement | null;
+  if (relayBtn) relayBtn.disabled = n === 0;
 }
 
 function updateSelectionUI(): void {
@@ -2563,6 +3599,8 @@ function updateSelectionUI(): void {
     const path = card.dataset.path ?? '';
     card.classList.toggle('sel', state.selectedFiles.has(path));
   });
+  // 任何来源的选择变化（点选 / 快捷键 / 长按 / 拖拽）最终都会走到这里，统一同步共享工作集
+  void scheduleWorkspaceSelectionSync();
 }
 
 function applySelection(card: HTMLElement, e: MouseEvent): void {
@@ -3200,6 +4238,31 @@ function handleClick(e: MouseEvent): void {
     return;
   }
 
+  /* ---- 接力菜单：菜单项 / 按钮锚点 / 点击外部关闭 ---- */
+  const relayMenuEl = document.getElementById('relayMenu');
+  const relayItem = target.closest<HTMLElement>('#relayMenu [data-relay-action]');
+  if (relayItem) {
+    e.preventDefault();
+    runRelayAction(relayItem.dataset.relayAction ?? '', relayItem.dataset.relayToolId ?? '', relayMenuPaths.slice());
+    return;
+  }
+  const relayBtnEl = target.closest<HTMLElement>('#relayBtn');
+  if (relayBtnEl) {
+    if (relayMenuEl && !relayMenuEl.hidden) {
+      closeRelayMenu();
+      return;
+    }
+    const files = selectedRelayFiles();
+    if (files.length === 0) {
+      toast('请先选择要接力的资源');
+      return;
+    }
+    const rect = relayBtnEl.getBoundingClientRect();
+    openRelayMenu(files.map((f) => f.path), rect.left, rect.bottom + 4);
+    return;
+  }
+  if (relayMenuEl && !relayMenuEl.hidden && !target.closest('#relayMenu')) closeRelayMenu();
+
   /* ---- 自绘标题栏窗口按钮 ---- */
   const winBtn = target.closest<HTMLElement>('[data-win]');
   if (winBtn) {
@@ -3237,6 +4300,12 @@ function handleClick(e: MouseEvent): void {
   if (tproj) {
     const pid = tproj.dataset.project;
     if (pid && getAssetDef(pid)) switchAssetProject(pid);
+    return;
+  }
+
+  /* ---- 语义搜索切换 ---- */
+  if (target.closest('#semanticToggle')) {
+    toggleSemanticMode();
     return;
   }
 
@@ -3299,6 +4368,40 @@ function handleClick(e: MouseEvent): void {
     closeCustomResModal();
     return;
   }
+
+  /* ---- 收藏集：弹窗 / 新建 / 删除 / 点击筛选 ---- */
+  if (target.closest('#collectionCloseBtn') || target.closest('#collectionCancelBtn')) {
+    closeCollectionModal();
+    return;
+  }
+  if (target.closest('#collectionSaveBtn')) {
+    void saveCollectionFromModal();
+    return;
+  }
+  if (target.id === 'collectionModal') {
+    closeCollectionModal();
+    return;
+  }
+  if (target.closest('#collectionNewBtn')) {
+    openCollectionModal();
+    return;
+  }
+  const collectionDel = target.closest<HTMLElement>('.collection-del');
+  if (collectionDel) {
+    e.preventDefault();
+    e.stopPropagation();
+    const item = collectionDel.closest<HTMLElement>('.collection-item');
+    const id = item?.dataset.collectionId ?? '';
+    if (id) void deleteCollection(id);
+    return;
+  }
+  const collectionItem = target.closest<HTMLElement>('.collection-item');
+  if (collectionItem) {
+    const id = collectionItem.dataset.collectionId ?? '';
+    if (id) toggleCollection(id);
+    return;
+  }
+
   if (target.closest('#embedRetagBtn')) {
     void retagCurrentProject();
     return;
@@ -3309,6 +4412,16 @@ function handleClick(e: MouseEvent): void {
   }
   if (target.closest('#embedPauseBtn')) {
     void embedControl('pause');
+    return;
+  }
+  if (target.closest('#relayToolAddBtn')) {
+    void addRelayToolFromForm();
+    return;
+  }
+  const relayToolDel = target.closest<HTMLElement>('.relay-tool-del');
+  if (relayToolDel) {
+    const id = relayToolDel.dataset.toolId ?? '';
+    if (id) void deleteRelayTool(id);
     return;
   }
 
@@ -3742,6 +4855,16 @@ function handleKeydown(e: KeyboardEvent): void {
     void saveCustomResource();
     return;
   }
+  if (keyTarget?.id === 'collectionNameInput' && !e.isComposing && e.key === 'Enter') {
+    e.preventDefault();
+    void saveCollectionFromModal();
+    return;
+  }
+  if ((keyTarget?.id === 'relayToolName' || keyTarget?.id === 'relayToolExe') && !e.isComposing && e.key === 'Enter') {
+    e.preventDefault();
+    void addRelayToolFromForm();
+    return;
+  }
   if (keyTarget?.id === 'agentTagSearch' && !e.isComposing && e.key === 'Enter') {
     e.preventDefault();
     void searchAgentTagPreview();
@@ -3763,6 +4886,7 @@ function handleKeydown(e: KeyboardEvent): void {
   }
   if (e.key === 'Escape') {
     closeAppMenu();
+    closeRelayMenu();
     const videoOverlay = document.getElementById('videoOverlay');
     if (videoOverlay && !videoOverlay.hidden) {
       closeVideoPlayer();
@@ -3774,6 +4898,7 @@ function handleKeydown(e: KeyboardEvent): void {
     if (isTagDefModalOpen()) closeTagDefModal();
     if (isTagDefsModalOpen()) closeTagDefsModal();
     closeCustomResModal();
+    closeCollectionModal();
     return;
   }
   if (!isEditableElement(keyTarget) && !hasOpenModal() && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -3829,6 +4954,8 @@ function init(): void {
   root.innerHTML = appTemplate();
   updateViewModeUI();
   updateTagDefButtons();
+  updateSemanticToggleUI();
+  renderCollections();
   renderRail();
   renderFolderHead();
   renderCol2(false);
@@ -3838,6 +4965,8 @@ function init(): void {
   updateRuntimeStatus();
   startEmbedPolling();
   void loadCustomResources();
+  void loadCollections();
+  void loadRelayTools();
   void loadProjectConfig();
   void openProjectAssets(state.project);
   // Agent 面板与嵌入模型路径只在打开对应设置页时加载，减少启动期 IPC 与文件读取。
@@ -3854,6 +4983,7 @@ function init(): void {
     search.addEventListener('input', () => {
       state.search = search.value;
       state.page = 0;
+      if (state.semanticMode) scheduleSemanticSearch();
       renderMasonry();
     });
   }
@@ -3868,6 +4998,21 @@ function init(): void {
     handleClick(e);
     handleMediaTagClick(e);
   });
+  // 右键资源卡打开接力菜单；其它区域（输入框、菜单等）保留系统默认右键
+  document.addEventListener('contextmenu', (e) => {
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target) return;
+    const card = target.closest<HTMLElement>('#masonry .card');
+    if (!card) return;
+    const path = card.dataset.path ?? '';
+    if (!path) return;
+    e.preventDefault();
+    openRelayMenu(relayPathsForCard(path), e.clientX, e.clientY);
+  });
+  // 滚动 / 窗口失焦时收起接力菜单
+  document.addEventListener('scroll', () => { closeRelayMenu(); }, true);
+  window.addEventListener('blur', () => { closeRelayMenu(); });
+  window.addEventListener('resize', () => { closeRelayMenu(); });
   document.addEventListener('submit', (e) => {
     const form = e.target instanceof HTMLFormElement ? e.target : null;
     if (form?.id === 'agentNameForm') {

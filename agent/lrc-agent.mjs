@@ -231,6 +231,44 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'search_semantic',
+    description: '语义搜索：用自然语言描述（如「暗色暖光的海边人像」「机械键盘敲击声」）按向量相似度查找媒体资源，返回按 score 降序的真实文件路径、标签与媒体元数据。需要项目已生成 EmbeddingGemma 2 向量索引；首次查询可能需等本地模型加载数秒。score 是相对排序参考（跨模态阈值未校准），可用 kind 限定类型。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '自然语言描述，最长 2000 字符' },
+        project: { type: 'string', description: '可选：项目 id、简称或项目名；省略则搜索所有未隐藏项目' },
+        kind: { type: 'string', enum: ['image', 'video', 'audio', 'design', 'model', 'file', 'other'], description: '可选：资源类型' },
+        limit: { type: 'number', description: '每页条数 1–100，默认 20' },
+        offset: { type: 'number', description: '分页偏移，默认 0' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_selection',
+    description: '读取用户在应用资源区里当前选中的文件（共享工作集，只读）：返回当前项目、选中文件绝对路径/相对路径/类型/大小/标签等。用户界面多选后直接调用即可知道「他说的是哪几张图」。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'list_collections',
+    description: '列出用户在应用里保存的命名收藏集（id、名称、数量、时间），然后用 get_collection 取其中资源。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'get_collection',
+    description: '按收藏集 id 或名称读取其中的真实资源文件（校验仍存在且在项目资源根内）。返回路径、相对路径、类型、大小、标签等。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        collection: { type: 'string', description: '收藏集 id 或名称（来自 list_collections）' },
+      },
+      required: ['collection'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 async function callMcpTool(name, args = {}) {
@@ -266,6 +304,26 @@ async function callMcpTool(name, args = {}) {
       ...(Number.isFinite(Number(args.offset)) ? { offset: Number(args.offset) } : {}),
     }, 'mcp');
   }
+  if (name === 'search_semantic') {
+    if (typeof args.query !== 'string' || !args.query.trim()) throw new Error('缺少 query（自然语言描述）');
+    return bridgeRequest('POST', '/v1/semantic/search', {
+      query: args.query,
+      ...(typeof args.project === 'string' && args.project ? { projectId: args.project } : {}),
+      ...(typeof args.kind === 'string' && args.kind ? { kind: args.kind } : {}),
+      ...(Number.isFinite(Number(args.limit)) ? { limit: Number(args.limit) } : {}),
+      ...(Number.isFinite(Number(args.offset)) ? { offset: Number(args.offset) } : {}),
+    }, 'mcp', 180000);
+  }
+  if (name === 'get_selection') {
+    return bridgeRequest('GET', '/v1/selection', undefined, 'mcp', 30000);
+  }
+  if (name === 'list_collections') {
+    return bridgeRequest('GET', '/v1/collections', undefined, 'mcp', 30000);
+  }
+  if (name === 'get_collection') {
+    if (typeof args.collection !== 'string' || !args.collection.trim()) throw new Error('缺少 collection（收藏集 id 或名称）');
+    return bridgeRequest('POST', '/v1/collections/items', { collection: args.collection }, 'mcp', 30000);
+  }
   throw new Error(`未知工具「${name}」；可用：${TOOL_NAMES.join(', ')}`);
 }
 
@@ -283,7 +341,7 @@ async function handleMcpRequest(msg) {
         protocolVersion: ver,
         capabilities: { tools: { listChanged: false } },
         serverInfo: SERVER_INFO,
-        instructions: '本机资源管理器：先 list_projects 获取项目 id/名称；用 project_control 的 status/start/stop 查看或运行项目；用 search_tags 搜索媒体标签，再用 find_resources 取真实绝对路径（可直接交给 read_image 或文件工具）。当本机资源管理器未启动时，首次调用会自动启动后台服务。',
+        instructions: '本机资源管理器：先 list_projects 获取项目 id/名称；用 project_control 的 status/start/stop 查看或运行项目；用 search_tags 搜索媒体标签，再用 find_resources 取真实绝对路径；用 search_semantic 按自然语言语义找资源；用 get_selection 读取用户在界面当前选中的文件，用 list_collections / get_collection 读取命名收藏集。当本机资源管理器未启动时，首次调用会自动启动后台服务。',
       },
     };
   }
@@ -396,6 +454,31 @@ function printHumanResources(result) {
   });
 }
 
+function printHumanSemantic(result) {
+  console.log(`语义搜索「${result.query}」命中 ${result.total} 个资源${result.total ? ` · 本页 ${result.returned} 个` : ''}`);
+  result.results.forEach((item, index) => {
+    console.log(`${result.offset + index + 1}. [${Number(item.score).toFixed(3)}] [${item.projectName}] ${item.relativePath} (${item.kind}, ${item.size} B)`);
+    console.log(`   标签：${item.tags.join(' ') || '（无）'}`);
+    console.log(`   路径：${item.path}`);
+  });
+}
+
+function printHumanResourceItems(result, heading) {
+  console.log(heading);
+  result.items.forEach((item, index) => {
+    console.log(`${index + 1}. [${item.projectName}] ${item.relativePath} (${item.kind}, ${item.size} B)`);
+    console.log(`   标签：${item.tags.join(' ') || '（无）'}`);
+    console.log(`   路径：${item.path}`);
+  });
+  if (!result.count) console.log('（没有可用项）');
+}
+
+function printHumanCollections(result) {
+  console.log(`收藏集 ${result.total} 个`);
+  result.collections.forEach((c) => console.log(`- ${c.name}  [${c.id}]  ${c.count} 项 · 更新于 ${c.updatedAt}`));
+  if (!result.total) console.log('（还没有收藏集：在应用里勾选资源后点「存为收藏集」）');
+}
+
 const HELP = `本机资源管理器 · Agent CLI（与 MCP 共用同一工具桥）
 
 用法：
@@ -411,6 +494,12 @@ const HELP = `本机资源管理器 · Agent CLI（与 MCP 共用同一工具桥
   search [--tag <标签>]... [--project <项目>] [--query <文本>] [--any]
          [--kind image|video|audio|design|model|file] [--limit N] [--offset N] [--json]
                                                 按标签/文件名查真实资源路径
+  semantic <自然语言描述> [--project <项目>] [--kind image|video|audio|design|model|file|other]
+           [--limit N] [--offset N] [--json]
+                                                 语义搜索（按向量相似度排序；需已生成索引）
+  selection [--json]                            查看当前界面选中的资源（共享工作集）
+  collections [--json]                          列出命名收藏集
+  collection <收藏集id或名称> [--json]          取收藏集里的资源
   mcp                                           以 stdio JSON-RPC 提供 MCP 工具（给 DSH 连接）
   health [--json]                               查看本地桥是否在线
   help                                          显示本帮助
@@ -418,7 +507,7 @@ const HELP = `本机资源管理器 · Agent CLI（与 MCP 共用同一工具桥
 项目可传 id、简称或项目名。省略 --project 的标签搜索覆盖所有未隐藏项目。
 项目列表只含用户在应用「项目设置」里添加的项目；启停只使用已保存的启动脚本与路径，
 不接受从命令行或 MCP 临时指定脚本、端口或模型。
-MCP 工具：list_projects · project_control · search_tags · find_resources。
+MCP 工具：list_projects · project_control · search_tags · find_resources · search_semantic · get_selection · list_collections · get_collection。
 若应用未启动，首次调用会尝试自动启动其后台服务（--agent-service）。
 `;
 
@@ -480,6 +569,43 @@ async function runCli(argv) {
     }, 'cli', 90000);
     if (opts.json) console.log(JSON.stringify(result, null, 2));
     else printHumanResources(result);
+    return;
+  }
+  if (command === 'semantic') {
+    const query = opts.query || opts._[0];
+    if (!query) throw new Error('用法：semantic <自然语言描述> [--project <项目>] [--kind <类型>] [--limit N]');
+    const result = await bridgeRequest('POST', '/v1/semantic/search', {
+      query: String(query),
+      ...(opts.project ? { projectId: opts.project } : {}),
+      ...(opts.kind ? { kind: opts.kind } : {}),
+      ...(numberOpt(opts.limit) !== undefined ? { limit: numberOpt(opts.limit) } : {}),
+      ...(numberOpt(opts.offset) !== undefined ? { offset: numberOpt(opts.offset) } : {}),
+    }, 'cli', 180000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else printHumanSemantic(result);
+    return;
+  }
+  if (command === 'selection' || command === 'selected') {
+    const result = await bridgeRequest('GET', '/v1/selection', undefined, 'cli', 30000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else {
+      const where = result.project ? `${result.project.name}${result.project.projectName ? ` · ${result.project.projectName}` : ''}` : '（无项目）';
+      printHumanResourceItems(result, `当前选中（共享工作集）· 项目 ${where} · ${result.count}/${result.selectedCount} 个可用${result.missing ? ` · ${result.missing} 个已失效` : ''}${result.note ? ` · ${result.note}` : ''}`);
+    }
+    return;
+  }
+  if (command === 'collections') {
+    const result = await bridgeRequest('GET', '/v1/collections', undefined, 'cli', 30000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else printHumanCollections(result);
+    return;
+  }
+  if (command === 'collection') {
+    const ref = opts._[0];
+    if (!ref) throw new Error('用法：collection <收藏集id或名称> [--json]');
+    const result = await bridgeRequest('POST', '/v1/collections/items', { collection: ref }, 'cli', 30000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else printHumanResourceItems(result, `收藏集「${result.collection.name}」[${result.collection.id}] · ${result.count}/${result.collection.storedCount} 个可用${result.missing ? ` · ${result.missing} 个已失效` : ''}`);
     return;
   }
   throw new Error(`未知命令「${command}」。运行 node lrc-agent.mjs help 查看用法。`);
