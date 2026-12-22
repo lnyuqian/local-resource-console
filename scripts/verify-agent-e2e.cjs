@@ -179,6 +179,8 @@ function prepareFixtures() {
     updatedAt: Date.now(),
     root: RESOURCES,
   }, null, 2));
+  // embedTags 用 meta.json 的 root 把 tags.json 的相对路径解析成绝对路径（智能收藏集按标签筛选时使用）。
+  fs.writeFileSync(path.join(indexDir, 'meta.json'), JSON.stringify({ root: RESOURCES, files: {} }, null, 2));
 }
 
 async function bridgeHealth(userData = USER_DATA) {
@@ -287,6 +289,52 @@ async function main() {
     record('MCP list_collections 无收藏集时返回空列表', !mcpCollections.isError && mcpCollections.payload?.ok === true && mcpCollections.payload?.total === 0 && Array.isArray(mcpCollections.payload?.collections), { isError: mcpCollections.isError, payload: mcpCollections.payload });
     const mcpCollectionMissing = await mcp.callTool('get_collection', { collection: '不存在的收藏集' });
     record('MCP get_collection 找不到时返回明确错误', mcpCollectionMissing.isError === true && /找不到收藏集/.test(String(mcpCollectionMissing.payload)), { isError: mcpCollectionMissing.isError, payload: mcpCollectionMissing.payload });
+
+    /* ---- 智能收藏集（P1）：静态快照仍可用；规则收藏集按项目/标签/关键词/类型/时间实时求值 ---- */
+    const stamp = new Date().toISOString();
+    fs.writeFileSync(path.join(USER_DATA, 'collections.json'), JSON.stringify({
+      version: 1,
+      collections: [
+        {
+          id: 'col-static-e2e', name: '静态测试集', createdAt: stamp, updatedAt: stamp, kind: 'static',
+          items: [{ projectId: PROJECT_ID, relPath: 'sub/国风建筑.png', name: '国风建筑.png' }],
+        },
+        {
+          id: 'rule-scenery-e2e', name: '本周风景图', createdAt: stamp, updatedAt: stamp, kind: 'rule',
+          rule: { projectId: PROJECT_ID, keywords: '', tags: ['风景'], tagMatch: 'all', kind: 'image', sinceDays: 7 },
+        },
+        {
+          id: 'rule-person-e2e', name: '自然人物', createdAt: stamp, updatedAt: stamp, kind: 'rule',
+          rule: { projectId: '', keywords: '人物', tags: ['#自然'], tagMatch: 'all', kind: '', sinceDays: 30 },
+        },
+        {
+          id: 'rule-all-images-e2e', name: '最新图片', createdAt: stamp, updatedAt: stamp, kind: 'rule',
+          rule: { projectId: PROJECT_ID, keywords: '', tags: [], tagMatch: 'all', kind: 'image', sinceDays: 0 },
+        },
+      ],
+    }, null, 2));
+    const listWithRules = await mcp.callTool('list_collections', {});
+    const ruleSummary = listWithRules.payload?.collections?.find((c) => c.id === 'rule-scenery-e2e');
+    record('MCP list_collections 区分静态与规则收藏集', !listWithRules.isError && listWithRules.payload?.total === 4 && ruleSummary?.kind === 'rule' && ruleSummary?.count === null && ruleSummary?.rule?.kind === 'image', { isError: listWithRules.isError, collections: listWithRules.payload?.collections });
+
+    const staticRead = await mcp.callTool('get_collection', { collection: '静态测试集' });
+    record('静态收藏集仍按快照解析且 kind=static', !staticRead.isError && staticRead.payload?.collection?.kind === 'static' && staticRead.payload?.count === 1 && staticRead.payload?.items?.[0]?.name === '国风建筑.png', { isError: staticRead.isError, payload: staticRead.payload });
+
+    const ruleScenery1 = await mcp.callTool('get_collection', { collection: '本周风景图' });
+    const sceneryNames = (ruleScenery1.payload?.items || []).map((r) => r.name).sort();
+    record('规则收藏集按项目+标签+类型实时命中（跨子目录、排除音频）', !ruleScenery1.isError && ruleScenery1.payload?.collection?.kind === 'rule' && ruleScenery1.payload?.count === 2 && sceneryNames.join(',') === ['国风建筑.png', '风景.png'].sort().join(',') && ruleScenery1.payload.items.every((r) => r.kind === 'image' && r.tags.includes('#风景') && fs.existsSync(r.path)), { isError: ruleScenery1.isError, names: sceneryNames, payload: ruleScenery1.payload });
+
+    const rulePerson = await mcp.callTool('get_collection', { collection: '自然人物' });
+    record('规则收藏集关键词+标签（去 #）全部命中', !rulePerson.isError && rulePerson.payload?.count === 1 && rulePerson.payload?.items?.[0]?.name === '人物.png', { isError: rulePerson.isError, payload: rulePerson.payload });
+
+    const ruleAll1 = await mcp.callTool('get_collection', { collection: '最新图片' });
+    fs.writeFileSync(path.join(RESOURCES, 'sub', '新风景.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+    const ruleAll2 = await mcp.callTool('get_collection', { collection: '最新图片' });
+    fs.unlinkSync(path.join(RESOURCES, 'sub', '新风景.png'));
+    const ruleAll3 = await mcp.callTool('get_collection', { collection: '最新图片' });
+    const cliRule = await runCli(['collection', '最新图片', '--json']);
+    record('规则收藏集每次调用实时求值：新增出现、删除消失，CLI 与 MCP 同源', !ruleAll1.isError && ruleAll1.payload?.count === 3 && ruleAll2.payload?.count === 4 && ruleAll2.payload?.items?.some((r) => r.name === '新风景.png') && ruleAll3.payload?.count === 3 && !ruleAll3.payload?.items?.some((r) => r.name === '新风景.png') && cliRule.code === 0 && cliRule.json?.count === 3, { before: ruleAll1.payload?.count, added: ruleAll2.payload?.count, afterDelete: ruleAll3.payload?.count, cliCount: cliRule.json?.count, stderr: cliRule.stderr });
+
     const mcpSemanticNoIndex = await mcp.callTool('search_semantic', { query: '暗色夜景' });
     record('MCP search_semantic 无向量索引时给出明确错误', mcpSemanticNoIndex.isError === true && /尚无向量索引/.test(String(mcpSemanticNoIndex.payload)), { isError: mcpSemanticNoIndex.isError, payload: mcpSemanticNoIndex.payload });
     const mcpStart = await mcp.callTool('project_control', { project: 'Agent 测试项目', action: 'start' });

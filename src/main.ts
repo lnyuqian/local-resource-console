@@ -163,6 +163,7 @@ interface ProjectConfigResult {
   message?: string;
   config?: ProjectConfigView;
   project?: ProjectConfigEntry;
+  trashId?: string;
 }
 
 interface AgentConfigState {
@@ -247,7 +248,57 @@ interface CollectionSummary {
   count: number;
   createdAt: string;
   updatedAt: string;
+  kind?: 'static' | 'rule';
+  rule?: CollectionRule;
   paths: string[];
+}
+
+interface CollectionRule {
+  projectId: string;
+  keywords: string;
+  tags: string[];
+  tagMatch: 'all' | 'any';
+  kind: string;
+  sinceDays: number;
+}
+
+interface CollectionResolveResult {
+  ok: boolean;
+  message?: string;
+  items: Array<{
+    projectId: string; projectName: string; name: string; relativePath: string; path: string;
+    url?: string; kind: string; size: number; mtime: string; tags: string[];
+  }>;
+  collections?: CollectionSummary[];
+  scanned?: number;
+  truncated?: boolean;
+  missingProjects?: string[];
+}
+
+interface EmbedRuntimeStatus {
+  ok: boolean;
+  semantic: {
+    ready: boolean;
+    loading: boolean;
+    message?: string;
+    pid?: number;
+    idleTimeoutMs?: number;
+    lastUsedAt?: string;
+    unloadedAt?: string;
+    unloadReason?: string;
+  };
+  index: { state: string; indexed: number; total: number; active: boolean; message?: string };
+  memory: { free: number; total: number };
+}
+
+interface TrashUndoResult {
+  ok: boolean;
+  message?: string;
+  kind?: string;
+  config?: ProjectConfigView;
+  collections?: CollectionSummary[];
+  tools?: RelayTool[];
+  defs?: TagDefs;
 }
 
 interface CollectionsListResult {
@@ -267,6 +318,7 @@ interface CollectionDeleteResult {
   ok: boolean;
   message?: string;
   collections?: CollectionSummary[];
+  trashId?: string;
 }
 
 interface RelayTool {
@@ -286,6 +338,7 @@ interface RelayConfigSaveResult {
   ok: boolean;
   message?: string;
   tools?: RelayTool[];
+  trashIds?: string[];
 }
 
 interface RelayActionResult {
@@ -315,6 +368,7 @@ interface TagDefSaveResult {
   ok: boolean;
   message?: string;
   defs?: TagDefs;
+  trashId?: string;
 }
 
 interface ProbeResult {
@@ -343,6 +397,7 @@ interface RendererApi {
   saveEmbedSettings?(patch: { modelPath?: string; autoIndexEnabled?: boolean }): Promise<EmbedSettingsResult>;
   embedWatchStatus?(): Promise<IndexWatchState>;
   embedHealthCheck?(): Promise<EmbedHealthResult>;
+  embedRuntimeStatus?(): Promise<EmbedRuntimeStatus>;
   tagDefs?(): Promise<TagDefs>;
   tagSaveDef?(tag: TagDef, threshold?: number): Promise<TagDefSaveResult>;
   tagDeleteDef?(label: string): Promise<TagDefSaveResult>;
@@ -362,7 +417,10 @@ interface RendererApi {
   workspaceSetSelection?(payload: { projectId: string; paths: string[] }): Promise<{ ok: boolean; count?: number; message?: string }>;
   collectionsList?(): Promise<CollectionsListResult>;
   collectionCreate?(name: string): Promise<CollectionCreateResult>;
+  collectionCreateRule?(name: string, rule: CollectionRule): Promise<CollectionCreateResult>;
+  collectionResolve?(id: string): Promise<CollectionResolveResult>;
   collectionDelete?(id: string): Promise<CollectionDeleteResult>;
+  trashUndo?(id: string): Promise<TrashUndoResult>;
   relayGetConfig?(): Promise<RelayConfigResult>;
   relaySaveConfig?(patch: { tools: RelayTool[] }): Promise<RelayConfigSaveResult>;
   relayOpenWith?(toolId: string, paths: string[]): Promise<RelayActionResult>;
@@ -416,6 +474,13 @@ const state = {
   collectionsLoaded: false,
   activeCollectionId: null as string | null,
   collectionSaving: false,
+  ruleCollectionItems: [] as MediaFile[],
+  ruleCollectionId: null as string | null,
+  ruleCollectionLoading: false,
+  ruleCollectionError: '',
+  ruleCollectionTruncated: false,
+  ruleCollectionRev: 0,
+  ruleCollectionScanned: 0,
   relayTools: [] as RelayTool[],
   lastClickedSelectableIndex: -1,
   favorites: new Set<string>(),
@@ -471,7 +536,9 @@ const ICON_STAR = '<svg viewBox="0 0 1024 1024" aria-hidden="true" focusable="fa
  * ============================================================ */
 
 let toastTimer: number | undefined;
-function toast(msg: string): void {
+let toastUndoFn: (() => void) | null = null;
+
+function ensureToastEl(): HTMLElement {
   let el = document.getElementById('toastFixed');
   if (!el) {
     el = document.createElement('div');
@@ -480,12 +547,31 @@ function toast(msg: string): void {
     el.setAttribute('role', 'status');
     document.body.appendChild(el);
   }
+  return el;
+}
+
+function toast(msg: string): void {
+  const el = ensureToastEl();
+  toastUndoFn = null;
   el.textContent = msg;
   el.classList.add('show');
   window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     document.getElementById('toastFixed')?.classList.remove('show');
   }, 1800);
+}
+
+/** 带「撤销」按钮的 toast：删除类操作移入回收站后调用，6 秒内可一键恢复。 */
+function toastWithUndo(msg: string, onUndo: () => void): void {
+  const el = ensureToastEl();
+  toastUndoFn = onUndo;
+  el.innerHTML = `<span class="toast-msg">${esc(msg)}</span><button class="toast-undo" id="toastUndoBtn" type="button">撤销</button>`;
+  el.classList.add('show');
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toastUndoFn = null;
+    document.getElementById('toastFixed')?.classList.remove('show');
+  }, 8000);
 }
 
 /* ============================================================
@@ -542,7 +628,7 @@ function appTemplate(): string {
             <div class="collections-block">
               <div class="group-label">
                 <span>收藏集</span>
-                <span class="tag-head-actions"><button class="link" id="collectionNewBtn" type="button" title="把选中的资源保存为收藏集">＋ 存为收藏集</button></span>
+                <span class="tag-head-actions"><button class="link" id="collectionNewBtn" type="button" title="把选中的资源保存为静态收藏集">＋ 存为收藏集</button><button class="link" id="ruleNewBtn" type="button" title="按规则实时筛选资源并保存为智能收藏集">＋ 新建规则</button></span>
               </div>
               <div class="collections-list" id="collectionsList"><div class="wf-empty collection-empty">勾选资源后点上方按钮保存为收藏集</div></div>
             </div>
@@ -573,6 +659,7 @@ function appTemplate(): string {
                 <button class="embed-auto-toggle" id="embedAutoBtn" type="button" role="switch" aria-checked="false" hidden disabled title="空闲时自动更新索引"><span class="embed-auto-label">空闲自动更新：关</span><span class="embed-auto-track" aria-hidden="true"><i></i></span></button>
                 <div class="embed-watch-msg" id="embedWatchMsg" hidden></div>
               </div>
+              <div class="embed-model-mem" id="embedModelMem" role="status" aria-live="off">模型内存：检查中…</div>
             </div>
           </div>
         </div>
@@ -695,6 +782,49 @@ function appTemplate(): string {
     </div>
   </div>
 
+  <div class="modal-backdrop" id="ruleCollectionModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="ruleCollectionModalTitle">
+      <div class="modal-head"><b id="ruleCollectionModalTitle">新建规则收藏集</b><button class="icon-btn" id="ruleCollectionCloseBtn" type="button" aria-label="关闭">${ICON_CLOSE}</button></div>
+      <label class="field-label" for="ruleNameInput">收藏集名称<span>按下面的规则实时筛选，不固定文件清单</span></label>
+      <input class="field" id="ruleNameInput" maxlength="40" placeholder="例如：本周国风人物图" autocomplete="off" spellcheck="false">
+      <label class="field-label" for="ruleProjectSelect">项目范围</label>
+      <select class="field" id="ruleProjectSelect"></select>
+      <label class="field-label" for="ruleKeywordsInput">关键词<span>空格分隔多个词，需全部命中（匹配相对路径与标签）</span></label>
+      <input class="field" id="ruleKeywordsInput" maxlength="300" placeholder="可留空，例如：国风 人物" autocomplete="off" spellcheck="false">
+      <label class="field-label" for="ruleTagsInput">标签<span>逗号分隔，可省略 #</span></label>
+      <div class="rule-tags-row">
+        <input class="field" id="ruleTagsInput" placeholder="例如：风景, 自然" autocomplete="off" spellcheck="false">
+        <select class="field rule-tag-match" id="ruleTagMatchSelect" aria-label="标签匹配方式"><option value="all">全部命中</option><option value="any">任一命中</option></select>
+      </div>
+      <div class="rule-two-col">
+        <div>
+          <label class="field-label" for="ruleKindSelect">资源类型</label>
+          <select class="field" id="ruleKindSelect">
+            <option value="">全部媒体</option>
+            <option value="image">图片</option>
+            <option value="video">视频</option>
+            <option value="audio">音频</option>
+            <option value="design">设计文件</option>
+            <option value="model">3D 模型</option>
+            <option value="file">其他文件</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="ruleSinceSelect">修改时间</label>
+          <select class="field" id="ruleSinceSelect">
+            <option value="0">不限时间</option>
+            <option value="1">最近 24 小时</option>
+            <option value="3">最近 3 天</option>
+            <option value="7">最近 1 周</option>
+            <option value="30">最近 1 月</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-hint">规则在每次打开时实时求值：新放入且命中规则的文件会自动出现，不再命中的会消失。标签来自已有嵌入索引，未索引文件只匹配路径关键词。</div>
+      <div class="modal-actions"><button class="btn compact" id="ruleCollectionCancelBtn" type="button">取消</button><button class="btn compact primary" id="ruleCollectionSaveBtn" type="button">保存规则</button></div>
+    </div>
+  </div>
+
   <div class="modal-backdrop" id="embedHealthModal" hidden>
     <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="embedHealthTitle">
       <div class="modal-head"><b id="embedHealthTitle">首次使用向导 · 环境体检</b><button class="icon-btn" id="embedHealthClose" type="button" aria-label="关闭">${ICON_CLOSE}</button></div>
@@ -804,6 +934,7 @@ function applyProjectConfig(view: ProjectConfigView, rerender = true): void {
     state.mediaTagSelected = null;
     state.lastClickedSelectableIndex = -1;
     state.activeCollectionId = null;
+    clearRuleCollectionState();
     state.currentFiles = [];
     state.filesLoading = false;
     state.filesMessage = '';
@@ -1464,6 +1595,7 @@ function switchAssetProject(pid: string): void {
   closeOptionMenus();
   clearSemanticState();
   state.activeCollectionId = null;
+  clearRuleCollectionState();
   closeRelayMenu();
   state.selectedFiles.clear();
   void scheduleWorkspaceSelectionSync();
@@ -1796,7 +1928,12 @@ async function deleteProjectAction(id: string): Promise<void> {
     else await loadProjectConfig();
     delete state.assetsCache[id];
     delete state.assetsPending[id];
-    toast(`已删除项目：${cfg.shortName}`);
+    if (res.trashId) {
+      const trashId = res.trashId;
+      toastWithUndo(`已移入回收站：${cfg.shortName}`, () => { void undoTrash(trashId); });
+    } else {
+      toast(`已删除项目：${cfg.shortName}`);
+    }
     if (state.project !== prevAsset) {
       renderFolderHead();
       void openProjectAssets(state.project, true);
@@ -2448,12 +2585,22 @@ function normalizeCollectionList(input: unknown): CollectionSummary[] {
     const c = raw as Partial<CollectionSummary>;
     if (typeof c.id !== 'string' || !c.id || typeof c.name !== 'string') continue;
     const paths = Array.isArray(c.paths) ? c.paths.filter((p): p is string => typeof p === 'string') : [];
+    const hasRule = c.kind === 'rule' && !!c.rule && typeof c.rule === 'object';
     out.push({
       id: c.id,
       name: c.name,
       count: typeof c.count === 'number' && Number.isFinite(c.count) ? c.count : paths.length,
       createdAt: typeof c.createdAt === 'string' ? c.createdAt : '',
       updatedAt: typeof c.updatedAt === 'string' ? c.updatedAt : '',
+      kind: hasRule ? 'rule' : 'static',
+      ...(hasRule ? { rule: {
+        projectId: typeof c.rule?.projectId === 'string' ? c.rule.projectId : '',
+        keywords: typeof c.rule?.keywords === 'string' ? c.rule.keywords : '',
+        tags: Array.isArray(c.rule?.tags) ? c.rule.tags.filter((t): t is string => typeof t === 'string') : [],
+        tagMatch: c.rule?.tagMatch === 'any' ? 'any' : 'all',
+        kind: typeof c.rule?.kind === 'string' ? c.rule.kind : '',
+        sinceDays: typeof c.rule?.sinceDays === 'number' ? c.rule.sinceDays : 0,
+      } } : {}),
       paths,
     });
   }
@@ -2464,16 +2611,17 @@ function renderCollections(): void {
   const list = document.getElementById('collectionsList');
   if (!list) return;
   if (state.collections.length === 0) {
-    list.innerHTML = '<div class="wf-empty collection-empty">勾选资源后点上方按钮保存为收藏集</div>';
+    list.innerHTML = '<div class="wf-empty collection-empty">勾选资源后可「存为收藏集」，或点「新建规则」按条件实时筛选</div>';
     return;
   }
   list.innerHTML = state.collections.map((c) => {
     const on = c.id === state.activeCollectionId;
     const count = typeof c.count === 'number' ? c.count : (c.paths?.length ?? 0);
+    const isRule = c.kind === 'rule';
     return `<div class="collection-item${on ? ' on' : ''}" data-collection-id="${esc(c.id)}">
-      <button class="collection-pick${on ? ' on' : ''}" type="button" aria-pressed="${on}" title="${esc(c.name)} · ${count} 项">
+      <button class="collection-pick${on ? ' on' : ''}" type="button" aria-pressed="${on}" title="${esc(c.name)} · ${isRule ? '规则收藏集（实时求值）' : `${count} 项`}">
         <span class="collection-name">${esc(c.name)}</span>
-        <span class="collection-count">${count} 项</span>
+        <span class="collection-count">${isRule ? '规则' : `${count} 项`}</span>
       </button>
       <button class="collection-del" type="button" title="删除收藏集" aria-label="删除收藏集 ${esc(c.name)}">×</button>
     </div>`;
@@ -2498,22 +2646,105 @@ async function loadCollections(): Promise<void> {
   }
   state.collectionsLoaded = true;
   const active = state.activeCollectionId;
-  if (active && !state.collections.some((c) => c.id === active)) {
+  const activeRec = active ? state.collections.find((c) => c.id === active) : undefined;
+  if (active && !activeRec) {
     state.activeCollectionId = null;
+    clearRuleCollectionState();
     state.page = 0;
+    renderCollections();
     renderMasonry();
+    return;
   }
   renderCollections();
+  if (activeRec && activeRec.kind === 'rule') {
+    // 规则收藏集内容随文件变化：每次刷新列表后实时重新求值
+    void resolveRuleCollection(activeRec.id);
+    return;
+  }
   // 列表刷新后收藏集内容可能变化：激活中时重算一次当前可见列表
   if (state.activeCollectionId) renderMasonry();
 }
 
 function toggleCollection(id: string): void {
-  if (!state.collections.some((c) => c.id === id)) return;
-  state.activeCollectionId = state.activeCollectionId === id ? null : id;
+  const rec = state.collections.find((c) => c.id === id);
+  if (!rec) return;
+  const turningOn = state.activeCollectionId !== id;
+  state.activeCollectionId = turningOn ? id : null;
   state.page = 0;
+  clearRuleCollectionState();
   renderCollections();
+  if (turningOn && rec.kind === 'rule') {
+    void resolveRuleCollection(id);
+    renderMasonry();
+    return;
+  }
   renderMasonry();
+}
+
+function clearRuleCollectionState(): void {
+  state.ruleCollectionItems = [];
+  state.ruleCollectionId = null;
+  state.ruleCollectionLoading = false;
+  state.ruleCollectionError = '';
+  state.ruleCollectionTruncated = false;
+  state.ruleCollectionScanned = 0;
+  state.ruleCollectionRev += 1;
+}
+
+let ruleResolveSeq = 0;
+
+/** 智能收藏集：实时求值并存入可渲染的规则结果列表。 */
+async function resolveRuleCollection(id: string): Promise<void> {
+  const api = getApi();
+  const resolveFn = api?.collectionResolve;
+  if (typeof resolveFn !== 'function') {
+    state.ruleCollectionError = '当前版本不支持智能收藏集';
+    state.ruleCollectionLoading = false;
+    state.ruleCollectionRev += 1;
+    renderMasonry();
+    return;
+  }
+  const seq = ++ruleResolveSeq;
+  state.ruleCollectionId = null;
+  state.ruleCollectionItems = [];
+  state.ruleCollectionLoading = true;
+  state.ruleCollectionError = '';
+  state.ruleCollectionTruncated = false;
+  state.ruleCollectionScanned = 0;
+  state.ruleCollectionRev += 1;
+  renderMasonry();
+  try {
+    const res = await resolveFn(id);
+    if (seq !== ruleResolveSeq || state.activeCollectionId !== id) return;
+    if (!res || !res.ok) {
+      state.ruleCollectionError = (res && res.message) || '规则求值失败';
+    } else {
+      const items: MediaFile[] = [];
+      for (const raw of res.items || []) {
+        if (!raw || typeof raw.path !== 'string' || !raw.path) continue;
+        items.push({
+          name: raw.name || raw.path,
+          path: raw.path,
+          url: raw.url || '',
+          kind: (raw.kind || 'file') as MediaFile['kind'],
+          size: Number(raw.size) || 0,
+          mtime: Date.parse(raw.mtime) || 0,
+        });
+      }
+      state.ruleCollectionItems = items;
+      state.ruleCollectionId = id;
+      state.ruleCollectionTruncated = !!res.truncated;
+      state.ruleCollectionScanned = Number(res.scanned) || 0;
+    }
+  } catch {
+    if (seq === ruleResolveSeq && state.activeCollectionId === id) state.ruleCollectionError = '规则求值失败';
+  } finally {
+    if (seq === ruleResolveSeq && state.activeCollectionId === id) {
+      state.ruleCollectionLoading = false;
+      state.ruleCollectionRev += 1;
+      renderMasonry();
+    }
+  }
 }
 
 function openCollectionModal(): void {
@@ -2535,6 +2766,95 @@ function openCollectionModal(): void {
 function closeCollectionModal(): void {
   const modal = document.getElementById('collectionModal');
   if (modal) modal.hidden = true;
+}
+
+function openRuleCollectionModal(): void {
+  const modal = document.getElementById('ruleCollectionModal');
+  if (!modal) return;
+  closeRelayMenu();
+  const sel = document.getElementById('ruleProjectSelect') as HTMLSelectElement | null;
+  if (sel) {
+    const visible = state.projectConfig.custom.filter((e) => !e.hidden && e.resourceDir.trim());
+    const current = visible.find((e) => e.id === state.project);
+    const opts: Array<{ value: string; label: string }> = [];
+    if (current) opts.push({ value: current.id, label: `当前项目 · ${current.shortName}` });
+    opts.push({ value: '', label: '所有可见项目' });
+    for (const e of visible) {
+      if (e.id !== current?.id) opts.push({ value: e.id, label: `${e.shortName}${e.name ? ` · ${e.name}` : ''}` });
+    }
+    sel.innerHTML = opts.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+    sel.value = current ? current.id : '';
+  }
+  const setVal = (id: string, value: string): void => {
+    const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
+    if (el) el.value = value;
+  };
+  setVal('ruleNameInput', '');
+  setVal('ruleKeywordsInput', '');
+  setVal('ruleTagsInput', '');
+  setVal('ruleTagMatchSelect', 'all');
+  setVal('ruleKindSelect', '');
+  setVal('ruleSinceSelect', '0');
+  modal.hidden = false;
+  (document.getElementById('ruleNameInput') as HTMLInputElement | null)?.focus();
+}
+
+function closeRuleCollectionModal(): void {
+  const modal = document.getElementById('ruleCollectionModal');
+  if (modal) modal.hidden = true;
+}
+
+async function saveRuleCollectionFromModal(): Promise<void> {
+  if (state.collectionSaving) return;
+  const val = (id: string): string => {
+    const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
+    return (el?.value ?? '').trim();
+  };
+  const name = val('ruleNameInput');
+  if (!name) {
+    toast('请输入收藏集名称');
+    (document.getElementById('ruleNameInput') as HTMLInputElement | null)?.focus();
+    return;
+  }
+  const createFn = getApi()?.collectionCreateRule;
+  if (typeof createFn !== 'function') {
+    toast('当前版本不支持智能收藏集');
+    return;
+  }
+  const rule: CollectionRule = {
+    projectId: val('ruleProjectSelect'),
+    keywords: val('ruleKeywordsInput'),
+    tags: val('ruleTagsInput').split(/[,，]/).map((t) => t.trim()).filter(Boolean),
+    tagMatch: val('ruleTagMatchSelect') === 'any' ? 'any' : 'all',
+    kind: val('ruleKindSelect'),
+    sinceDays: Number(val('ruleSinceSelect')) || 0,
+  };
+  state.collectionSaving = true;
+  const btn = document.getElementById('ruleCollectionSaveBtn') as HTMLButtonElement | null;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await createFn(name, rule);
+    if (!res || !res.ok) {
+      toast((res && res.message) || '保存规则收藏集失败');
+      return;
+    }
+    if (Array.isArray(res.collections)) {
+      state.collections = normalizeCollectionList(res.collections);
+    } else if (res.collection) {
+      state.collections = normalizeCollectionList([...state.collections, res.collection]);
+    } else {
+      await loadCollections();
+    }
+    state.collectionsLoaded = true;
+    renderCollections();
+    closeRuleCollectionModal();
+    toast(`已保存规则收藏集「${res.collection?.name || name}」`);
+  } catch {
+    toast('保存规则收藏集失败');
+  } finally {
+    state.collectionSaving = false;
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function saveCollectionFromModal(): Promise<void> {
@@ -2609,13 +2929,58 @@ async function deleteCollection(id: string): Promise<void> {
     }
     if (state.activeCollectionId && !state.collections.some((c) => c.id === state.activeCollectionId)) {
       state.activeCollectionId = null;
+      clearRuleCollectionState();
       state.page = 0;
     }
     renderCollections();
     renderMasonry();
-    toast(`已删除收藏集「${target.name}」`);
+    if (res.trashId) {
+      const trashId = res.trashId;
+      toastWithUndo(`已移入回收站：${target.name}`, () => { void undoTrash(trashId); });
+    } else {
+      toast(`已删除收藏集「${target.name}」`);
+    }
   } catch {
     toast('删除收藏集失败');
+  }
+}
+
+/** 撤销一次删除（主进程从回收站快照恢复），按类型刷新界面。 */
+async function undoTrash(id: string): Promise<void> {
+  const api = getApi();
+  if (!api || typeof api.trashUndo !== 'function') {
+    toast('当前版本不支持撤销');
+    return;
+  }
+  try {
+    const res = await api.trashUndo(id);
+    if (!res || !res.ok) {
+      toast((res && res.message) || '撤销失败');
+      return;
+    }
+    if (res.kind === 'project') {
+      if (res.config) applyProjectConfig(res.config, true);
+      else await loadProjectConfig();
+      renderFolderHead();
+      void openProjectAssets(state.project, true);
+    } else if (res.kind === 'collection') {
+      if (Array.isArray(res.collections)) state.collections = normalizeCollectionList(res.collections);
+      state.collectionsLoaded = true;
+      renderCollections();
+      if (state.activeCollectionId) renderMasonry();
+    } else if (res.kind === 'relay-tool') {
+      if (Array.isArray(res.tools)) state.relayTools = sanitizeRelayTools(res.tools);
+      updateRelayToolsListDom();
+    } else if (res.kind === 'tag-def') {
+      applyTagDefs(res.defs);
+      if (res.defs === undefined) await fetchTagDefs(true);
+      if (isTagDefsModalOpen()) renderTagDefsList();
+      await refreshEmbedTags(state.project);
+      await maybeRetagAfterDefChange('已恢复标签，正在重新打标…', '已恢复标签定义，索引后生效');
+    }
+    toast(res.message || '已撤销');
+  } catch {
+    toast('撤销失败');
   }
 }
 
@@ -2734,7 +3099,12 @@ async function deleteRelayTool(id: string): Promise<void> {
     }
     state.relayTools = Array.isArray(res.tools) ? sanitizeRelayTools(res.tools) : next;
     updateRelayToolsListDom();
-    toast(`已删除工具：${target.name}`);
+    if (Array.isArray(res.trashIds) && res.trashIds.length > 0) {
+      const trashId = res.trashIds[res.trashIds.length - 1];
+      toastWithUndo(`已移入回收站：${target.name}`, () => { void undoTrash(trashId); });
+    } else {
+      toast(`已删除工具：${target.name}`);
+    }
   } catch {
     toast('删除工具失败');
   }
@@ -3119,7 +3489,12 @@ async function deleteTagDef(label: string): Promise<void> {
     applyTagDefs(res?.defs);
     if (!res || res.defs === undefined) await fetchTagDefs(true);
     renderTagDefsList();
-    toast(res?.message || `已删除标签定义：${label}`);
+    if (res?.trashId) {
+      const trashId = res.trashId;
+      toastWithUndo(`已移入回收站：${label}`, () => { void undoTrash(trashId); });
+    } else {
+      toast(res?.message || `已删除标签定义：${label}`);
+    }
     await maybeRetagAfterDefChange('已删除，正在重新打标…', '已删除标签定义');
     await refreshEmbedTags(state.project);
   } catch {
@@ -3214,6 +3589,10 @@ function fileExt(name: string): string {
 function findMediaByPath(path: string): MediaFile | undefined {
   const direct = state.currentFiles.find((f) => f.path === path);
   if (direct) return direct;
+  if (state.activeCollectionId && state.ruleCollectionId === state.activeCollectionId) {
+    const ruled = state.ruleCollectionItems.find((f) => f.path === path);
+    if (ruled) return ruled;
+  }
   // 语义结果可能来自尚未加载的子文件夹：从命中项构造 MediaFile，保证预览/接力仍可用。
   const hit = state.semanticMode ? state.semantic.byPath[path] : undefined;
   if (hit) {
@@ -3250,6 +3629,7 @@ interface VisibleMediaCache {
   semanticRev: number;
   collectionId: string | null;
   collectionRef: CollectionSummary | undefined;
+  ruleRev: number;
   sortMode: SortMode;
   list: MediaFile[];
 }
@@ -3282,8 +3662,30 @@ function visibleMediaFiles(): MediaFile[] {
     && cached.semanticRev === state.semanticRev
     && cached.collectionId === collectionId
     && cached.collectionRef === collection
+    && cached.ruleRev === state.ruleCollectionRev
     && cached.sortMode === state.sortMode
   ) return cached.list;
+  const passesLocal = (f: MediaFile): boolean => {
+    if (q) {
+      let lower = lowerNameCache.get(f);
+      if (!lower) {
+        lower = { name: f.name.toLowerCase(), path: f.path.toLowerCase() };
+        lowerNameCache.set(f, lower);
+      }
+      if (!(lower.name.includes(q) || lower.path.includes(q))) return false;
+    }
+    if (tf) {
+      if (tf === '收藏') {
+        if (!state.favorites.has(f.path)) return false;
+      } else {
+        const lim = MEDIA_TIME_LIMITS[tf] ?? 0;
+        const t = toMs(f.mtime);
+        if (!(lim > 0) || !t || now - t > lim) return false;
+      }
+    }
+    if (mt && !tagsForPath(state.project, f.path).includes(mt)) return false;
+    return true;
+  };
   let list: MediaFile[];
   if (semanticActive) {
     // 语义模式：按分数顺序把 semantic.order 映射为可渲染的 MediaFile（结果可跨子目录，不限于当前已加载文件）；
@@ -3312,36 +3714,22 @@ function visibleMediaFiles(): MediaFile[] {
       }
       if (collectionId !== null) {
         // 语义结果与收藏集同时激活：收藏集作为额外过滤
-        const allowed = new Set(collection?.paths ?? []);
+        const allowed = new Set(collection?.kind === 'rule'
+          ? state.ruleCollectionItems.map((f) => f.path)
+          : (collection?.paths ?? []));
         list = hits.filter((f) => allowed.has(f.path));
       } else {
         list = hits;
       }
     }
   } else {
-    list = state.currentFiles.filter((f) => {
-      if (!isMediaKind(f)) return false;
-      if (q) {
-        let lower = lowerNameCache.get(f);
-        if (!lower) {
-          lower = { name: f.name.toLowerCase(), path: f.path.toLowerCase() };
-          lowerNameCache.set(f, lower);
-        }
-        if (!(lower.name.includes(q) || lower.path.includes(q))) return false;
-      }
-      if (tf) {
-        if (tf === '收藏') {
-          if (!state.favorites.has(f.path)) return false;
-        } else {
-          const lim = MEDIA_TIME_LIMITS[tf] ?? 0;
-          const t = toMs(f.mtime);
-          if (!(lim > 0) || !t || now - t > lim) return false;
-        }
-      }
-      if (mt && !tagsForPath(state.project, f.path).includes(mt)) return false;
-      return true;
-    });
-    if (collectionId !== null) {
+    if (collectionId !== null && collection?.kind === 'rule') {
+      // 智能收藏集：用后端实时求值的结果直接渲染（可跨子目录，不要求已加载到 currentFiles）
+      list = state.ruleCollectionItems.filter(passesLocal);
+    } else {
+      list = state.currentFiles.filter((f) => isMediaKind(f) && passesLocal(f));
+    }
+    if (collectionId !== null && collection?.kind !== 'rule') {
       // 收藏集不属于当前项目时 paths 自然对不上，返回 0 条
       const allowed = new Set(collection?.paths ?? []);
       list = list.filter((f) => allowed.has(f.path));
@@ -3361,6 +3749,7 @@ function visibleMediaFiles(): MediaFile[] {
     semanticRev: state.semanticRev,
     collectionId,
     collectionRef: collection,
+    ruleRev: state.ruleCollectionRev,
     sortMode: state.sortMode,
     list,
   };
@@ -3794,7 +4183,15 @@ function renderMasonry(): void {
         emptyText = '输入画面、声音或风格的描述，开始语义搜索';
       }
     } else if (state.activeCollectionId) {
-      emptyText = '该收藏集在当前项目没有资源';
+      const activeCol = state.collections.find((c) => c.id === state.activeCollectionId);
+      if (activeCol?.kind === 'rule') {
+        if (state.ruleCollectionLoading) emptyText = '正在按规则实时筛选…';
+        else if (state.ruleCollectionError) emptyText = state.ruleCollectionError;
+        else if (state.ruleCollectionTruncated) emptyText = '没有符合规则当前条件的资源（已达到扫描上限，结果可能不完整）';
+        else emptyText = '没有符合规则当前条件的资源';
+      } else {
+        emptyText = '该收藏集在当前项目没有资源';
+      }
     }
     masonry.innerHTML = `<div class="wf-empty" style="column-span:all">${esc(emptyText)}</div>`;
     updateSelectionStatus(visible);
@@ -4482,6 +4879,41 @@ let embedWatchTimer: number | undefined;
 let embedWatchInFlight = false;
 let embedWatchUnsupported = false;
 let embedStatusFromWatchBusy = false;
+let modelRuntimeInFlight = false;
+
+/** 刷新 Embedding 卡片里的模型内存调度状态：语义模型是否加载、索引是否占用模型、系统可用内存。 */
+async function refreshModelRuntimeStatus(): Promise<void> {
+  const el = document.getElementById('embedModelMem');
+  if (!el) return;
+  const fn = getApi()?.embedRuntimeStatus;
+  if (typeof fn !== 'function') {
+    el.textContent = '模型内存：状态不可用';
+    return;
+  }
+  if (modelRuntimeInFlight) return;
+  modelRuntimeInFlight = true;
+  try {
+    const st = await fn();
+    if (!st || !st.ok) {
+      el.textContent = '模型内存：状态不可用';
+      return;
+    }
+    const sem = st.semantic.ready ? '语义模型已加载' : st.semantic.loading ? '语义模型加载中' : '语义模型未加载';
+    const idx = st.index.active
+      ? (st.index.state === 'paused' ? '索引已暂停（仍占用内存）' : '索引运行中')
+      : '索引空闲';
+    const gb = (b: number): string => `${(b / 1024 / 1024 / 1024).toFixed(1)} GB`;
+    const idleMs = Number(st.semantic.idleTimeoutMs) || 0;
+    const idle = idleMs > 0 ? ` · 空闲 ${Math.max(1, Math.round(idleMs / 1000))} 秒后卸载` : '';
+    el.textContent = `模型内存：${sem}${idle} · ${idx} · 系统可用 ${gb(st.memory.free)} / ${gb(st.memory.total)}`;
+    el.dataset.semantic = st.semantic.ready ? 'ready' : st.semantic.loading ? 'loading' : 'idle';
+    el.dataset.index = st.index.active ? 'active' : 'idle';
+  } catch {
+    el.textContent = '模型内存：状态不可用';
+  } finally {
+    modelRuntimeInFlight = false;
+  }
+}
 
 function embedWatchBusyWorker(w: IndexWatchState): boolean {
   return w.workerState === 'running' || w.workerState === 'paused';
@@ -4590,6 +5022,7 @@ async function refreshEmbedWatchStatus(): Promise<void> {
     state.embedWatchError = '';
     renderEmbedWatch();
     applyEmbedWatchPill();
+    void refreshModelRuntimeStatus();
     return;
   }
   embedWatchUnsupported = false;
@@ -4616,6 +5049,7 @@ async function refreshEmbedWatchStatus(): Promise<void> {
     embedWatchInFlight = false;
     renderEmbedWatch();
     applyEmbedWatchPill();
+    void refreshModelRuntimeStatus();
     scheduleEmbedWatchPoll();
   }
 }
@@ -4863,6 +5297,16 @@ async function openAssetExternally(path: string): Promise<void> {
 function handleClick(e: MouseEvent): void {
   const target = e.target instanceof Element ? e.target : null;
   if (!target) return;
+  if (target.closest('#toastUndoBtn')) {
+    e.preventDefault();
+    e.stopPropagation();
+    const fn = toastUndoFn;
+    toastUndoFn = null;
+    window.clearTimeout(toastTimer);
+    document.getElementById('toastFixed')?.classList.remove('show');
+    if (fn) fn();
+    return;
+  }
 
   /* ---- 长按已选中：吞掉后续那一次 click ---- */
   if (longPressFired) {
@@ -5027,6 +5471,22 @@ function handleClick(e: MouseEvent): void {
   }
   if (target.closest('#collectionNewBtn')) {
     openCollectionModal();
+    return;
+  }
+  if (target.closest('#ruleNewBtn')) {
+    openRuleCollectionModal();
+    return;
+  }
+  if (target.closest('#ruleCollectionCloseBtn') || target.closest('#ruleCollectionCancelBtn')) {
+    closeRuleCollectionModal();
+    return;
+  }
+  if (target.closest('#ruleCollectionSaveBtn')) {
+    void saveRuleCollectionFromModal();
+    return;
+  }
+  if (target.id === 'ruleCollectionModal') {
+    closeRuleCollectionModal();
     return;
   }
   const collectionDel = target.closest<HTMLElement>('.collection-del');
@@ -5589,6 +6049,7 @@ function handleKeydown(e: KeyboardEvent): void {
     if (isTagDefsModalOpen()) closeTagDefsModal();
     closeCustomResModal();
     closeCollectionModal();
+    closeRuleCollectionModal();
     closeEmbedHealthModal();
     return;
   }

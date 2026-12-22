@@ -254,12 +254,12 @@ const TOOLS = [
   },
   {
     name: 'list_collections',
-    description: '列出用户在应用里保存的命名收藏集（id、名称、数量、时间），然后用 get_collection 取其中资源。',
+    description: '列出命名收藏集（id、名称、kind、数量、时间）。kind=static 为固定快照；kind=rule 为智能收藏集（按规则实时求值，count 为 null，规则在 rule 字段）。用 get_collection 取其中资源。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'get_collection',
-    description: '按收藏集 id 或名称读取其中的真实资源文件（校验仍存在且在项目资源根内）。返回路径、相对路径、类型、大小、标签等。',
+    description: '按收藏集 id 或名称读取真实资源：静态收藏集逐条校验仍存在且在项目资源根内；智能收藏集（kind=rule）按 项目范围/关键词/标签/类型/时间 规则实时扫描求值。返回路径、相对路径、类型、大小、标签等。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -475,7 +475,9 @@ function printHumanResourceItems(result, heading) {
 
 function printHumanCollections(result) {
   console.log(`收藏集 ${result.total} 个`);
-  result.collections.forEach((c) => console.log(`- ${c.name}  [${c.id}]  ${c.count} 项 · 更新于 ${c.updatedAt}`));
+  result.collections.forEach((c) => console.log(c.kind === 'rule'
+    ? `- ${c.name}  [${c.id}]  [规则] 实时求值 · 更新于 ${c.updatedAt}`
+    : `- ${c.name}  [${c.id}]  ${c.count} 项 · 更新于 ${c.updatedAt}`));
   if (!result.total) console.log('（还没有收藏集：在应用里勾选资源后点「存为收藏集」）');
 }
 
@@ -498,8 +500,8 @@ const HELP = `本机资源管理器 · Agent CLI（与 MCP 共用同一工具桥
            [--limit N] [--offset N] [--json]
                                                  语义搜索（按向量相似度排序；需已生成索引）
   selection [--json]                            查看当前界面选中的资源（共享工作集）
-  collections [--json]                          列出命名收藏集
-  collection <收藏集id或名称> [--json]          取收藏集里的资源
+  collections [--json]                          列出收藏集（静态快照 + 规则收藏集）
+  collection <收藏集id或名称> [--json]          取收藏集里的资源（规则收藏集实时求值）
   mcp                                           以 stdio JSON-RPC 提供 MCP 工具（给 DSH 连接）
   health [--json]                               查看本地桥是否在线
   help                                          显示本帮助
@@ -605,7 +607,11 @@ async function runCli(argv) {
     if (!ref) throw new Error('用法：collection <收藏集id或名称> [--json]');
     const result = await bridgeRequest('POST', '/v1/collections/items', { collection: ref }, 'cli', 30000);
     if (opts.json) console.log(JSON.stringify(result, null, 2));
-    else printHumanResourceItems(result, `收藏集「${result.collection.name}」[${result.collection.id}] · ${result.count}/${result.collection.storedCount} 个可用${result.missing ? ` · ${result.missing} 个已失效` : ''}`);
+    else if (result.collection.kind === 'rule') {
+      printHumanResourceItems(result, `规则收藏集「${result.collection.name}」[${result.collection.id}] · 实时命中 ${result.count} 个${result.truncated ? ' · 已达扫描上限' : ''}`);
+    } else {
+      printHumanResourceItems(result, `收藏集「${result.collection.name}」[${result.collection.id}] · ${result.count}/${result.collection.storedCount} 个可用${result.missing ? ` · ${result.missing} 个已失效` : ''}`);
+    }
     return;
   }
   throw new Error(`未知命令「${command}」。运行 node lrc-agent.mjs help 查看用法。`);

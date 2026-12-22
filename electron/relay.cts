@@ -14,6 +14,7 @@ import * as path from 'path';
 import { spawn, type ChildProcess } from 'child_process';
 import { app, shell } from 'electron';
 import { getConfiguredRoots } from './assets.cjs';
+import { backupBeforeWrite, pushTrashEntry, removeTrashEntry, type TrashEntry } from './safety.cjs';
 
 /** 一个可配置的外部接力工具。 */
 export interface RelayTool {
@@ -124,6 +125,7 @@ function writeRelayToolsFile(tools: RelayTool[]): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   const body = JSON.stringify({ version: CONFIG_VERSION, tools }, null, 2);
+  backupBeforeWrite(file, 'relay-tools');
   try {
     fs.writeFileSync(tmp, body, { encoding: 'utf8' });
     fs.renameSync(tmp, file);
@@ -142,7 +144,7 @@ function writeRelayToolsFile(tools: RelayTool[]): void {
  * 只接受对象 { tools: array }；任一工具校验失败时不写盘并返回带「第 N 个工具」的提示。
  * 成功时原子写入 { version: 1, tools: cleanTools } 并返回清洗后的列表。
  */
-export function saveRelayTools(patch: unknown): { ok: boolean; message?: string; tools?: RelayTool[] } {
+export function saveRelayTools(patch: unknown): { ok: boolean; message?: string; tools?: RelayTool[]; trashIds?: string[] } {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
     return { ok: false, message: INVALID_CONFIG_MESSAGE };
   }
@@ -201,12 +203,45 @@ export function saveRelayTools(patch: unknown): { ok: boolean; message?: string;
     cleanTools.push({ id, name, exe, args });
   }
 
+  const before = readRelayTools();
+  const removed = before.filter((old) => !cleanTools.some((t) => t.id === old.id));
+  const pushed: string[] = [];
+  try {
+    for (const tool of removed) pushed.push(pushTrashEntry('relay-tool', tool.name, tool));
+  } catch (err) {
+    for (const id of pushed) removeTrashEntry(id);
+    return { ok: false, message: `回收站写入失败，已取消保存：${errorText(err)}` };
+  }
   try {
     writeRelayToolsFile(cleanTools);
   } catch (err) {
+    for (const id of pushed) removeTrashEntry(id);
     return { ok: false, message: `保存接力工具配置失败：${errorText(err)}` };
   }
-  return { ok: true, tools: cleanTools };
+  return { ok: true, tools: cleanTools, ...(pushed.length ? { trashIds: pushed } : {}) };
+}
+
+/** 从回收站快照恢复接力工具（保留原 id；重复或达到上限时拒绝并保留回收站条目）。 */
+export function restoreRelayToolFromTrash(entry: TrashEntry): { ok: boolean; message?: string; tools?: RelayTool[] } {
+  if (entry.kind !== 'relay-tool') return { ok: false, message: '不是接力工具回收记录' };
+  const raw = entry.payload;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, message: '接力工具回收记录已损坏，无法恢复' };
+  const o = raw as Record<string, unknown>;
+  const id = typeof o.id === 'string' ? o.id : '';
+  const name = typeof o.name === 'string' ? o.name.trim() : '';
+  const exe = typeof o.exe === 'string' ? o.exe.trim() : '';
+  if (!TOOL_ID_PATTERN.test(id) || !name || !exe) return { ok: false, message: '接力工具回收记录已损坏，无法恢复' };
+  const tools = readRelayTools();
+  if (tools.some((t) => t.id === id)) return { ok: true, message: '接力工具已存在，无需恢复', tools };
+  if (tools.length >= MAX_TOOLS) return { ok: false, message: `接力工具最多只能配置 ${MAX_TOOLS} 个，无法恢复` };
+  const restored: RelayTool = { id, name, exe, args: normalizeToolArgs(o.args) };
+  const next = [...tools, restored];
+  try {
+    writeRelayToolsFile(next);
+  } catch (err) {
+    return { ok: false, message: `恢复接力工具失败：${errorText(err)}` };
+  }
+  return { ok: true, message: `已恢复接力工具「${name}」`, tools: next };
 }
 
 /**

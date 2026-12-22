@@ -2,7 +2,10 @@ import { app } from 'electron';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { getEmbedRoots } from './assets.cjs';
+import { pathToFileURL } from 'url';
+import { buildMediaUrl, getEmbedRoots, getProjectConfigView, listCustomResources, mediaKindFromName } from './assets.cjs';
+import { embedTags } from './embed.cjs';
+import { backupBeforeWrite, pushTrashEntry, removeTrashEntry, type TrashEntry } from './safety.cjs';
 
 /**
  * 共享工作集的主进程数据层。
@@ -28,6 +31,8 @@ export interface CollectionRecord {
   name: string;
   createdAt: string;
   updatedAt: string;
+  kind: 'static' | 'rule';
+  rule?: CollectionRule;
   items: CollectionItemRecord[];
 }
 
@@ -37,7 +42,47 @@ export interface CollectionSummary {
   count: number;
   createdAt: string;
   updatedAt: string;
+  kind: 'static' | 'rule';
+  rule?: CollectionRule;
   paths: string[];
+}
+
+/** 智能收藏集规则：按项目范围、关键词、标签、类型、修改时间实时求值。 */
+export interface CollectionRule {
+  /** 空字符串 = 所有未隐藏项目 */
+  projectId: string;
+  /** 空格分隔多个关键词，全部命中（匹配相对路径与标签） */
+  keywords: string;
+  /** 标签名（不带 #），全部或任一命中 */
+  tags: string[];
+  tagMatch: 'all' | 'any';
+  /** 空字符串 = 不限类型 */
+  kind: string;
+  /** 0 = 不限时间；否则为最近 N*24 小时 */
+  sinceDays: number;
+}
+
+export interface RuleMatchItem {
+  projectId: string;
+  projectName: string;
+  name: string;
+  relativePath: string;
+  path: string;
+  fileUrl: string;
+  url: string;
+  kind: string;
+  size: number;
+  mtime: string;
+  tags: string[];
+}
+
+export interface RuleEvaluationResult {
+  ok: boolean;
+  message?: string;
+  items: RuleMatchItem[];
+  scanned: number;
+  truncated: boolean;
+  missingProjects: string[];
 }
 
 interface CollectionsStore {
@@ -49,6 +94,9 @@ const STORE_VERSION = 1;
 const MAX_SELECTION_PATHS = 500;
 const MAX_NAME_LENGTH = 40;
 const EPOCH_ISO = new Date(0).toISOString();
+const RULE_KINDS = ['', 'image', 'video', 'audio', 'design', 'model', 'file', 'other'];
+const RULE_DAYS = [0, 1, 3, 7, 30];
+const MAX_RULE_SCAN_FILES = 50000;
 
 /** 选中态仅存内存，初始为“无项目、无选中” */
 let selectionState: WorkspaceSelectionSnapshot = {
@@ -180,6 +228,81 @@ function sanitizeItem(raw: unknown): CollectionItemRecord | null {
   return { projectId, relPath, name };
 }
 
+/** 清洗一条智能收藏集规则；非对象返回 null，其余字段按白名单收敛。 */
+export function sanitizeCollectionRule(raw: unknown): CollectionRule | null {
+  if (!isRecord(raw)) return null;
+  const projectId = typeof raw.projectId === 'string' ? raw.projectId.trim().slice(0, 120) : '';
+  const keywords = typeof raw.keywords === 'string' ? collapseSpaces(raw.keywords).slice(0, 300) : '';
+  const rawTags: unknown[] = Array.isArray(raw.tags)
+    ? raw.tags
+    : typeof raw.tags === 'string'
+      ? raw.tags.split(/[,，]/)
+      : [];
+  const tags: string[] = [];
+  const seenTags = new Set<string>();
+  for (const t of rawTags) {
+    if (typeof t !== 'string') continue;
+    const clean = collapseSpaces(t).replace(/^#+/, '').slice(0, 40);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seenTags.has(key)) continue;
+    seenTags.add(key);
+    tags.push(clean);
+    if (tags.length >= 30) break;
+  }
+  const tagMatch: 'all' | 'any' = raw.tagMatch === 'any' ? 'any' : 'all';
+  const kind = typeof raw.kind === 'string' && RULE_KINDS.includes(raw.kind.trim().toLowerCase())
+    ? raw.kind.trim().toLowerCase()
+    : '';
+  const daysNum = Number(raw.sinceDays);
+  const sinceDays = RULE_DAYS.includes(daysNum) ? daysNum : 0;
+  return { projectId, keywords, tags, tagMatch, kind, sinceDays };
+}
+
+function sanitizeCollectionRecord(rawCol: unknown, usedIds: Set<string>): CollectionRecord | null {
+  if (!isRecord(rawCol)) return null;
+  const rawId = rawCol.id;
+  const id = typeof rawId === 'string' ? rawId.trim() : '';
+  if (!id) return null;
+  const idKey = id.toLowerCase();
+  if (usedIds.has(idKey)) return null;
+  const rawName = rawCol.name;
+  if (typeof rawName !== 'string') return null;
+  const name = collapseSpaces(rawName);
+  const len = nameLength(name);
+  if (len < 1 || len > MAX_NAME_LENGTH) return null;
+  const created = normalizeIsoTimestamp(rawCol.createdAt);
+  const updated = normalizeIsoTimestamp(rawCol.updatedAt);
+  const createdAt = created ?? updated ?? EPOCH_ISO;
+  const updatedAt = updated ?? created ?? EPOCH_ISO;
+
+  let kind: 'static' | 'rule' = 'static';
+  let rule: CollectionRule | undefined;
+  if (rawCol.kind === 'rule') {
+    const cleaned = sanitizeCollectionRule(rawCol.rule);
+    if (!cleaned) return null;
+    kind = 'rule';
+    rule = cleaned;
+  }
+  const items: CollectionItemRecord[] = [];
+  if (kind === 'static' && Array.isArray(rawCol.items)) {
+    const seenRelPaths = new Set<string>();
+    for (const rawItem of rawCol.items) {
+      const item = sanitizeItem(rawItem);
+      if (!item) continue;
+      // relPath 去重按小写比较，保留首次出现的原始大小写
+      const relKey = item.relPath.toLowerCase();
+      if (seenRelPaths.has(relKey)) continue;
+      seenRelPaths.add(relKey);
+      items.push(item);
+    }
+  }
+  usedIds.add(idKey);
+  return kind === 'rule'
+    ? { id, name, createdAt, updatedAt, kind, rule, items: [] }
+    : { id, name, createdAt, updatedAt, kind, items };
+}
+
 /**
  * 从磁盘读取并清洗收藏集。任何情况下都不抛异常：
  * 文件缺失、坏 JSON、字段不合法 → 安全空集合。
@@ -192,47 +315,11 @@ export function readCollectionsFile(): { version: number; collections: Collectio
     if (!isRecord(parsed) || !Array.isArray(parsed.collections)) {
       return { version: STORE_VERSION, collections: [] };
     }
-
     const collections: CollectionRecord[] = [];
     const usedIds = new Set<string>();
     for (const rawCol of parsed.collections) {
-      if (!isRecord(rawCol)) continue;
-
-      const rawId = rawCol.id;
-      const id = typeof rawId === 'string' ? rawId.trim() : '';
-      if (!id) continue;
-      // 重复 id（大小写不敏感）只保留先出现的一条
-      const idKey = id.toLowerCase();
-      if (usedIds.has(idKey)) continue;
-
-      const rawName = rawCol.name;
-      if (typeof rawName !== 'string') continue;
-      const name = collapseSpaces(rawName);
-      const len = nameLength(name);
-      if (len < 1 || len > MAX_NAME_LENGTH) continue;
-
-      // 时间戳容错：可解析则归一成 ISO，否则互相兜底，最后退到纪元时间
-      const created = normalizeIsoTimestamp(rawCol.createdAt);
-      const updated = normalizeIsoTimestamp(rawCol.updatedAt);
-      const createdAt = created ?? updated ?? EPOCH_ISO;
-      const updatedAt = updated ?? created ?? EPOCH_ISO;
-
-      const items: CollectionItemRecord[] = [];
-      const seenRelPaths = new Set<string>();
-      if (Array.isArray(rawCol.items)) {
-        for (const rawItem of rawCol.items) {
-          const item = sanitizeItem(rawItem);
-          if (!item) continue;
-          // relPath 去重按小写比较，保留首次出现的原始大小写
-          const relKey = item.relPath.toLowerCase();
-          if (seenRelPaths.has(relKey)) continue;
-          seenRelPaths.add(relKey);
-          items.push(item);
-        }
-      }
-
-      usedIds.add(idKey);
-      collections.push({ id, name, createdAt, updatedAt, items });
+      const record = sanitizeCollectionRecord(rawCol, usedIds);
+      if (record) collections.push(record);
     }
     return { version: STORE_VERSION, collections };
   } catch {
@@ -250,6 +337,7 @@ function writeCollectionsStore(store: CollectionsStore): void {
   fs.mkdirSync(dir, { recursive: true });
   const payload: CollectionsStore = { version: STORE_VERSION, collections: store.collections };
   const text = `${JSON.stringify(payload, null, 2)}\n`;
+  backupBeforeWrite(file, 'collections');
   const tmp = path.join(
     dir,
     `.${path.basename(file)}.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}.tmp`,
@@ -302,6 +390,18 @@ function resolveExistingItem(item: CollectionItemRecord, roots: Record<string, s
 
 /** 把内部记录转成给界面的摘要；count 用原始条目数，paths 只保留当前仍有效的绝对路径 */
 function summarizeCollection(record: CollectionRecord, roots: Record<string, string>): CollectionSummary {
+  if (record.kind === 'rule') {
+    return {
+      id: record.id,
+      name: record.name,
+      count: 0,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+      kind: 'rule',
+      rule: record.rule,
+      paths: [],
+    };
+  }
   const paths: string[] = [];
   for (const item of record.items) {
     const abs = resolveExistingItem(item, roots);
@@ -313,6 +413,7 @@ function summarizeCollection(record: CollectionRecord, roots: Record<string, str
     count: record.items.length,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
+    kind: 'static',
     paths,
   };
 }
@@ -383,7 +484,7 @@ export function createCollectionFromSelection(rawName: unknown): { ok: boolean; 
   } while (store.collections.some((c) => c.id.toLowerCase() === id.toLowerCase()));
 
   const now = new Date().toISOString();
-  const record: CollectionRecord = { id, name, createdAt: now, updatedAt: now, items };
+  const record: CollectionRecord = { id, name, createdAt: now, updatedAt: now, kind: 'static', items };
   try {
     writeCollectionsStore({ version: STORE_VERSION, collections: [...store.collections, record] });
   } catch (err) {
@@ -392,8 +493,8 @@ export function createCollectionFromSelection(rawName: unknown): { ok: boolean; 
   return { ok: true, collection: summarizeCollection(record, roots) };
 }
 
-/** 删除收藏集：ref 可为 id 或名称（trim 后精确匹配；先按 id 再按名称） */
-export function deleteCollection(ref: unknown): { ok: boolean; message?: string } {
+/** 删除收藏集：ref 可为 id 或名称（trim 后精确匹配；先按 id 再按名称）。先写入回收站，可撤销。 */
+export function deleteCollection(ref: unknown): { ok: boolean; message?: string; trashId?: string } {
   if (typeof ref !== 'string') return { ok: false, message: '找不到收藏集' };
   const key = ref.trim();
   if (!key) return { ok: false, message: '找不到收藏集' };
@@ -403,13 +504,21 @@ export function deleteCollection(ref: unknown): { ok: boolean; message?: string 
   if (index < 0) index = store.collections.findIndex((c) => c.name === key);
   if (index < 0) return { ok: false, message: '找不到收藏集' };
 
+  const record = store.collections[index];
+  let trashId = '';
+  try {
+    trashId = pushTrashEntry('collection', record.name, record);
+  } catch (err) {
+    return { ok: false, message: `回收站写入失败，已取消删除：${errorText(err)}` };
+  }
   const remaining = [...store.collections.slice(0, index), ...store.collections.slice(index + 1)];
   try {
     writeCollectionsStore({ version: STORE_VERSION, collections: remaining });
   } catch (err) {
+    removeTrashEntry(trashId);
     return { ok: false, message: `保存收藏集失败：${errorText(err)}` };
   }
-  return { ok: true };
+  return { ok: true, trashId };
 }
 
 /**
@@ -426,4 +535,206 @@ export function listCollectionSummaries(): CollectionSummary[] {
     roots = {};
   }
   return store.collections.map((record) => summarizeCollection(record, roots));
+}
+
+/* ============================================================
+ * 智能收藏集（动态规则）与回收站恢复
+ * ============================================================ */
+
+function normalizeTagKey(label: string): string {
+  return label.trim().replace(/^#+/, '').trim().toLowerCase();
+}
+
+/** 深度优先遍历资源根下的媒体文件（跳过隐藏项、符号链接与无关文件），返回 POSIX 风格相对路径。 */
+async function collectMediaRelPaths(root: string): Promise<{ files: string[]; truncated: boolean }> {
+  const files: string[] = [];
+  let truncated = false;
+  const walk = async (dir: string, relBase: string): Promise<void> => {
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'));
+    for (const entry of entries) {
+      const name = entry.name;
+      if (!name || name.startsWith('.') || name.startsWith('$')) continue;
+      const lower = name.toLowerCase();
+      if (lower === 'desktop.ini' || lower === 'thumbs.db') continue;
+      if (entry.isSymbolicLink()) continue;
+      const rel = relBase ? `${relBase}/${name}` : name;
+      if (entry.isDirectory()) {
+        await walk(path.join(dir, name), rel);
+      } else if (entry.isFile()) {
+        if (mediaKindFromName(name) === 'other') continue;
+        if (files.length >= MAX_RULE_SCAN_FILES) {
+          truncated = true;
+          continue;
+        }
+        files.push(rel);
+      }
+    }
+  };
+  await walk(root, '');
+  return { files, truncated };
+}
+
+/**
+ * 按规则实时求值智能收藏集：
+ * - projectId 为空表示所有未隐藏项目；否则只扫描指定项目（即使该项目被隐藏也按显式范围处理）；
+ * - 标签、关键词、类型、时间之间是 AND；关键词之间全部命中；标签按 tagMatch 取 all/any；
+ * - 返回的条目均已在资源根内再次 stat 确认为普通文件。
+ */
+export async function evaluateRuleCollection(rawRule: unknown): Promise<RuleEvaluationResult> {
+  const rule = sanitizeCollectionRule(rawRule);
+  const empty: RuleEvaluationResult = { ok: true, items: [], scanned: 0, truncated: false, missingProjects: [] };
+  if (!rule) return { ...empty, ok: false, message: '收藏集规则格式无效' };
+
+  let roots: Record<string, string> = {};
+  try { roots = getEmbedRoots(); } catch { roots = {}; }
+  const names = new Map<string, string>();
+  const hidden = new Set<string>();
+  try {
+    for (const entry of getProjectConfigView().custom) {
+      names.set(entry.id, entry.shortName || entry.name || entry.id);
+      if (entry.hidden) hidden.add(entry.id);
+    }
+    for (const res of listCustomResources()) {
+      if (!names.has(res.id)) names.set(res.id, res.name || res.id);
+    }
+  } catch { /* 读取项目视图失败时只用 id 兜底 */ }
+
+  let projectIds: string[] = [];
+  const missingProjects: string[] = [];
+  if (rule.projectId) {
+    if (Object.prototype.hasOwnProperty.call(roots, rule.projectId) && String(roots[rule.projectId] || '').trim()) {
+      projectIds = [rule.projectId];
+    } else {
+      missingProjects.push(rule.projectId);
+    }
+  } else {
+    projectIds = Object.keys(roots).filter((id) => String(roots[id] || '').trim() && !hidden.has(id));
+  }
+
+  const requestedTags = rule.tags.map(normalizeTagKey).filter(Boolean);
+  const terms = rule.keywords.toLowerCase().split(/\s+/).filter(Boolean);
+  const cutoff = rule.sinceDays > 0 ? Date.now() - rule.sinceDays * 24 * 60 * 60 * 1000 : 0;
+  const items: RuleMatchItem[] = [];
+  let scanned = 0;
+  let truncated = false;
+
+  for (const projectId of projectIds) {
+    const root = path.resolve(String(roots[projectId] || ''));
+    try {
+      const st = fs.statSync(root);
+      if (!st.isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    const tagsByAbs = new Map<string, string[]>();
+    try {
+      for (const [abs, tags] of Object.entries(embedTags(projectId).byPath)) {
+        tagsByAbs.set(path.resolve(abs).toLowerCase(), tags);
+      }
+    } catch { /* 标签索引缺失时按无标签处理 */ }
+    const walked = await collectMediaRelPaths(root);
+    if (walked.truncated) truncated = true;
+    for (const rel of walked.files) {
+      scanned += 1;
+      const name = path.basename(rel);
+      const kind = mediaKindFromName(name);
+      if (rule.kind && kind !== rule.kind) continue;
+      const abs = path.resolve(root, rel);
+      let st: fs.Stats;
+      try { st = await fs.promises.stat(abs); } catch { continue; }
+      if (!st.isFile()) continue;
+      if (cutoff > 0 && st.mtimeMs < cutoff) continue;
+      const tags = tagsByAbs.get(abs.toLowerCase()) ?? [];
+      if (requestedTags.length > 0) {
+        const labelKeys = tags.map(normalizeTagKey);
+        const tagHit = rule.tagMatch === 'any'
+          ? requestedTags.some((t) => labelKeys.includes(t))
+          : requestedTags.every((t) => labelKeys.includes(t));
+        if (!tagHit) continue;
+      }
+      if (terms.length > 0) {
+        const hay = `${rel} ${tags.join(' ')}`.toLowerCase();
+        if (!terms.every((term) => hay.includes(term))) continue;
+      }
+      const projectName = names.get(projectId) ?? projectId;
+      items.push({
+        projectId,
+        projectName,
+        name,
+        relativePath: rel,
+        path: abs,
+        fileUrl: pathToFileURL(abs).href,
+        url: buildMediaUrl(abs),
+        kind,
+        size: st.size,
+        mtime: st.mtime.toISOString(),
+        tags,
+      });
+    }
+  }
+  items.sort((a, b) => Date.parse(b.mtime) - Date.parse(a.mtime)
+    || a.relativePath.localeCompare(b.relativePath, 'zh-Hans-CN'));
+  return { ok: true, items, scanned, truncated, missingProjects };
+}
+
+/** 新建智能收藏集（规则视图，不保存文件列表）。 */
+export function createRuleCollection(
+  rawName: unknown,
+  rawRule: unknown,
+): { ok: boolean; message?: string; collection?: CollectionSummary; collections?: CollectionSummary[] } {
+  const name = typeof rawName === 'string' ? collapseSpaces(rawName) : '';
+  const len = nameLength(name);
+  if (len < 1 || len > MAX_NAME_LENGTH) {
+    return { ok: false, message: `收藏集名称需为 1–${MAX_NAME_LENGTH} 个字符` };
+  }
+  const rule = sanitizeCollectionRule(rawRule);
+  if (!rule) return { ok: false, message: '收藏集规则格式无效' };
+  let roots: Record<string, string> = {};
+  try { roots = getEmbedRoots(); } catch { roots = {}; }
+  if (rule.projectId && (!Object.prototype.hasOwnProperty.call(roots, rule.projectId) || !String(roots[rule.projectId] || '').trim())) {
+    return { ok: false, message: '规则指定的项目不存在或没有可用的资源目录' };
+  }
+  const store = readCollectionsFile();
+  const nameKey = name.toLowerCase();
+  if (store.collections.some((c) => c.name.toLowerCase() === nameKey)) {
+    return { ok: false, message: '同名收藏集已存在' };
+  }
+  let id = '';
+  do {
+    id = `rule-${crypto.randomUUID().slice(0, 8)}`;
+  } while (store.collections.some((c) => c.id.toLowerCase() === id.toLowerCase()));
+  const now = new Date().toISOString();
+  const record: CollectionRecord = { id, name, createdAt: now, updatedAt: now, kind: 'rule', rule, items: [] };
+  try {
+    writeCollectionsStore({ version: STORE_VERSION, collections: [...store.collections, record] });
+  } catch (err) {
+    return { ok: false, message: `保存收藏集失败：${errorText(err)}` };
+  }
+  return { ok: true, collection: summarizeCollection(record, roots), collections: listCollectionSummaries() };
+}
+
+/** 从回收站快照恢复静态或规则收藏集（保留原 id；重名/冲突时拒绝并保留回收站条目）。 */
+export function restoreCollectionFromTrash(entry: TrashEntry): { ok: boolean; message?: string; collections?: CollectionSummary[] } {
+  if (entry.kind !== 'collection') return { ok: false, message: '不是收藏集回收记录' };
+  const record = sanitizeCollectionRecord(entry.payload, new Set<string>());
+  if (!record) return { ok: false, message: '收藏集回收记录已损坏，无法恢复' };
+  const store = readCollectionsFile();
+  if (store.collections.some((c) => c.id.toLowerCase() === record.id.toLowerCase())) {
+    return { ok: true, message: '收藏集已存在，无需恢复', collections: listCollectionSummaries() };
+  }
+  if (store.collections.some((c) => c.name.toLowerCase() === record.name.toLowerCase())) {
+    return { ok: false, message: `已存在同名收藏集「${record.name}」，无法恢复` };
+  }
+  try {
+    writeCollectionsStore({ version: STORE_VERSION, collections: [...store.collections, record] });
+  } catch (err) {
+    return { ok: false, message: `恢复收藏集失败：${errorText(err)}` };
+  }
+  return { ok: true, message: `已恢复收藏集「${record.name}」`, collections: listCollectionSummaries() };
 }

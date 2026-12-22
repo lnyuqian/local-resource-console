@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { app } from 'electron';
-import { readEmbedSettings } from './embed.cjs';
+import { isEmbedWorkerActive, readEmbedSettings } from './embed.cjs';
 
 /**
  * 语义查询工作进程（tools/semantic_query.py）的单例懒加载管理器。
@@ -14,6 +14,11 @@ export interface SemanticWorkerStatus {
   ready: boolean;
   loading: boolean;
   message?: string;
+  pid?: number;
+  idleTimeoutMs?: number;
+  lastUsedAt?: string;
+  unloadedAt?: string;
+  unloadReason?: string;
 }
 
 const EMBED_DIM = 768;
@@ -28,6 +33,14 @@ const ERROR_LOG_CHARS = 500;
 const MAX_STDOUT_BUFFER = 1024 * 1024;
 /** 已在该误差内单位化的向量原样返回，避免无意义的末位浮点改动 */
 const NORMALIZED_EPS = 1e-6;
+/** 语义文本模型空闲多久后自动卸载释放内存（毫秒）；LRC_SEMANTIC_IDLE_MS=0 关闭自动卸载。 */
+const DEFAULT_IDLE_UNLOAD_MS = 120_000;
+
+function idleUnloadMs(): number {
+  const raw = Number(process.env.LRC_SEMANTIC_IDLE_MS);
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
+  return DEFAULT_IDLE_UNLOAD_MS;
+}
 
 interface PendingRequest {
   resolve: (vector: number[]) => void;
@@ -58,6 +71,35 @@ let startupPromise: Promise<void> | null = null;
 let statusMessage: string | undefined;
 let nextRequestId = 1;
 const pending = new Map<number, PendingRequest>();
+let idleTimer: NodeJS.Timeout | null = null;
+let lastUsedAt = '';
+let unloadedAt = '';
+let unloadReason = '';
+
+function clearIdleTimer(): void {
+  if (idleTimer) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+  }
+}
+
+/** 每次查询结束后调用：按最近一次使用时间重新计时空闲卸载。 */
+function armIdleTimer(): void {
+  clearIdleTimer();
+  const ms = idleUnloadMs();
+  if (ms <= 0) return;
+  const worker = current;
+  if (!worker || worker.dead || !worker.ready) return;
+  idleTimer = setTimeout(() => {
+    idleTimer = null;
+    const w = current;
+    if (!w || w.dead || !w.ready || pending.size > 0) return;
+    unloadedAt = new Date().toISOString();
+    unloadReason = `空闲 ${Math.max(1, Math.round(ms / 1000))} 秒自动释放`;
+    stopSemanticWorker('idle');
+  }, ms);
+  idleTimer.unref?.();
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -168,6 +210,7 @@ function terminateChild(worker: WorkerHandle): void {
 function failWorker(worker: WorkerHandle, message: string): void {
   if (worker.dead || current !== worker) return;
   worker.dead = true;
+  clearIdleTimer();
   if (worker.loadTimer) {
     clearTimeout(worker.loadTimer);
     worker.loadTimer = null;
@@ -319,6 +362,11 @@ function flushStdoutBuffer(worker: WorkerHandle): void {
 function ensureWorker(): Promise<void> {
   if (current && current.ready && !current.dead) return Promise.resolve();
   if (startupPromise) return startupPromise;
+  if (isEmbedWorkerActive()) {
+    const message = '索引任务正在运行，为避免内存不足已暂缓语义查询；请等索引完成或暂停后再试';
+    statusMessage = message;
+    throw new Error(message);
+  }
 
   const rawModelDir = resolveModelDir();
   if (!rawModelDir) {
@@ -409,6 +457,9 @@ function ensureWorker(): Promise<void> {
   current = worker;
   startupPromise = promise;
   statusMessage = '正在加载语义模型…';
+  unloadedAt = '';
+  unloadReason = '';
+  clearIdleTimer();
 
   worker.loadTimer = setTimeout(() => {
     if (worker.dead || current !== worker || worker.ready) return;
@@ -500,8 +551,17 @@ export function semanticWorkerStatus(): SemanticWorkerStatus {
   const worker = current;
   const ready = worker !== null && worker.ready && !worker.dead;
   const loading = worker !== null && !worker.ready && !worker.dead;
-  const status: SemanticWorkerStatus = { ready, loading };
+  const status: SemanticWorkerStatus = { ready, loading, idleTimeoutMs: idleUnloadMs() };
   if (statusMessage) status.message = statusMessage;
+  if (worker && (ready || loading)) {
+    const pid = worker.child.pid;
+    if (typeof pid === 'number' && Number.isFinite(pid)) status.pid = pid;
+  }
+  if (lastUsedAt) status.lastUsedAt = lastUsedAt;
+  if (!ready && !loading && unloadedAt) {
+    status.unloadedAt = unloadedAt;
+    if (unloadReason) status.unloadReason = unloadReason;
+  }
   return status;
 }
 
@@ -518,19 +578,29 @@ export async function semanticEncodeQuery(text: string): Promise<number[]> {
   if (query.length > MAX_QUERY_CHARS) {
     throw new Error(`语义搜索内容不能超过 ${MAX_QUERY_CHARS} 个字符（当前 ${query.length} 个字符）`);
   }
-  await ensureWorker();
-  return sendEncode(query);
+  try {
+    await ensureWorker();
+    return await sendEncode(query);
+  } finally {
+    lastUsedAt = new Date().toISOString();
+    armIdleTimer();
+  }
 }
 
 /**
  * 主动停止并清除状态；不打印错误日志。
  * pending 与等待启动的调用会收到「语义查询服务已停止」的拒绝；下次调用会重新 spawn。
  */
-export function stopSemanticWorker(): void {
+export function stopSemanticWorker(reason: 'manual' | 'idle' | 'index' = 'manual'): void {
   const worker = current;
+  clearIdleTimer();
   current = null;
   startupPromise = null;
   statusMessage = undefined;
+  if (reason === 'index') {
+    unloadedAt = new Date().toISOString();
+    unloadReason = '为索引任务释放内存';
+  }
   const stopError = new Error('语义查询服务已停止');
   if (worker && !worker.dead) {
     worker.dead = true;

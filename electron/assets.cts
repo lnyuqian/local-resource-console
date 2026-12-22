@@ -599,10 +599,10 @@ export function updateProjectSettings(
   return { ok: true, message: '已更新项目', project: res.project, config: getProjectConfigView() };
 }
 
-export function deleteProjectSettings(id: unknown): { ok: boolean; message?: string; config?: ProjectConfigView } {
+export function deleteProjectSettings(id: unknown): { ok: boolean; message?: string; config?: ProjectConfigView; trashId?: string } {
   const res = deleteCustomProject(id);
   if (!res.ok) return { ok: false, message: res.message };
-  return { ok: true, message: '已删除项目', config: getProjectConfigView() };
+  return { ok: true, message: '已删除项目', config: getProjectConfigView(), ...(res.trashId ? { trashId: res.trashId } : {}) };
 }
 
 /* ============================================================

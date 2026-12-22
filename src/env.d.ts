@@ -145,6 +145,7 @@ interface ProjectConfigResult {
   message?: string;
   config?: ProjectConfigView;
   project?: ProjectConfigEntry;
+  trashId?: string;
 }
 
 interface AgentConfigState {
@@ -216,7 +217,74 @@ interface CollectionSummary {
   count: number;
   createdAt: string;
   updatedAt: string;
+  kind?: 'static' | 'rule';
+  rule?: CollectionRule;
   paths: string[];
+}
+
+interface CollectionRule {
+  projectId: string;
+  keywords: string;
+  tags: string[];
+  tagMatch: 'all' | 'any';
+  kind: string;
+  sinceDays: number;
+}
+
+interface CollectionRuleItem {
+  projectId: string;
+  projectName: string;
+  name: string;
+  relativePath: string;
+  path: string;
+  fileUrl?: string;
+  url: string;
+  kind: string;
+  size: number;
+  mtime: string;
+  tags: string[];
+}
+
+interface CollectionResolveResult {
+  ok: boolean;
+  message?: string;
+  items: CollectionRuleItem[];
+  scanned?: number;
+  truncated?: boolean;
+  missingProjects?: string[];
+  collections?: CollectionSummary[];
+}
+
+interface TrashUndoResult {
+  ok: boolean;
+  message?: string;
+  kind?: 'project' | 'collection' | 'relay-tool' | 'tag-def';
+  config?: ProjectConfigView;
+  collections?: CollectionSummary[];
+  tools?: RelayTool[];
+  defs?: TagDefs;
+}
+
+interface EmbedRuntimeStatus {
+  ok: boolean;
+  semantic: {
+    ready: boolean;
+    loading: boolean;
+    message?: string;
+    pid?: number;
+    idleTimeoutMs?: number;
+    lastUsedAt?: string;
+    unloadedAt?: string;
+    unloadReason?: string;
+  };
+  index: {
+    state: string;
+    indexed: number;
+    total: number;
+    active: boolean;
+    message?: string;
+  };
+  memory: { free: number; total: number };
 }
 
 interface CollectionsListResult {
@@ -255,6 +323,7 @@ interface RelayConfigSaveResult {
   ok: boolean;
   message?: string;
   tools?: RelayTool[];
+  trashIds?: string[];
 }
 
 interface RelayActionResult {
@@ -342,6 +411,7 @@ declare global {
       embedStatus: () => Promise<EmbedStatusResult>;
       embedWatchStatus?: () => Promise<IndexWatchState>;
       embedHealthCheck?: () => Promise<EmbedHealthResult>;
+      embedRuntimeStatus?: () => Promise<EmbedRuntimeStatus>;
       embedTags: (projectId: string) => Promise<EmbedTagsResult>;
       getEmbedSettings?: () => Promise<EmbedSettingsResult>;
       saveEmbedSettings?: (patch: { modelPath?: string; autoIndexEnabled?: boolean }) => Promise<EmbedSettingsResult>;
@@ -367,7 +437,10 @@ declare global {
       workspaceSetSelection?: (payload: { projectId: string; paths: string[] }) => Promise<{ ok: boolean; count?: number; message?: string }>;
       collectionsList?: () => Promise<CollectionsListResult>;
       collectionCreate?: (name: string) => Promise<CollectionCreateResult>;
+      collectionCreateRule?: (name: string, rule: CollectionRule) => Promise<CollectionCreateResult>;
+      collectionResolve?: (id: string) => Promise<CollectionResolveResult>;
       collectionDelete?: (id: string) => Promise<CollectionDeleteResult>;
+      trashUndo?: (id: string) => Promise<TrashUndoResult>;
       relayGetConfig?: () => Promise<RelayConfigResult>;
       relaySaveConfig?: (patch: { tools: RelayTool[] }) => Promise<RelayConfigSaveResult>;
       relayOpenWith?: (toolId: string, paths: string[]) => Promise<RelayActionResult>;

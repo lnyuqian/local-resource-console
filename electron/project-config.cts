@@ -2,6 +2,7 @@ import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { listEmbeddedProjects, seedEmbeddedOverridesFromLegacy, updateEmbeddedProject, type EmbeddedProjectPatch } from './local-projects.cjs';
+import { backupBeforeWrite, pushTrashEntry, removeTrashEntry, type TrashEntry } from './safety.cjs';
 
 /**
  * 项目由两部分组成：
@@ -176,6 +177,7 @@ function persistStore(store: ProjectConfigStore): void {
   try {
     const file = configFile();
     fs.mkdirSync(path.dirname(file), { recursive: true });
+    backupBeforeWrite(file, 'project-config');
     fs.writeFileSync(file, JSON.stringify(store, null, 2), 'utf8');
   } catch {
     /* 持久化失败不阻塞当前会话 */
@@ -302,16 +304,69 @@ export function updateProjectRecord(
   return updateCustomProject(pid, patch);
 }
 
-export function deleteCustomProject(id: unknown): { ok: boolean; message?: string } {
+export function deleteCustomProject(id: unknown): { ok: boolean; message?: string; trashId?: string } {
   const pid = typeof id === 'string' ? id : '';
   if (listEmbeddedProjects().some((p) => p.id === pid)) {
     return { ok: false, message: '内嵌项目由本地模块提供，不能在这里删除；可关闭显示开关或移除本地模块' };
   }
   const store = readStore();
+  const target = store.custom.find((c) => c.id === pid);
   const next = store.custom.filter((c) => c.id !== pid);
-  if (next.length === store.custom.length) return { ok: false, message: '找不到该项目' };
+  if (!target || next.length === store.custom.length) return { ok: false, message: '找不到该项目' };
+  let trashId = '';
+  try {
+    trashId = pushTrashEntry('project', target.shortName || target.name, target);
+  } catch (err) {
+    return { ok: false, message: `回收站写入失败，已取消删除：${String(err)}` };
+  }
   persistStore({ ...store, custom: next });
-  return { ok: true };
+  try {
+    const saved = JSON.parse(fs.readFileSync(configFile(), 'utf8')) as { custom?: unknown[] };
+    if (!Array.isArray(saved.custom) || saved.custom.some((c) => (c as { id?: string })?.id === pid)) {
+      removeTrashEntry(trashId);
+      return { ok: false, message: '删除项目失败：配置写入未生效' };
+    }
+  } catch {
+    removeTrashEntry(trashId);
+    return { ok: false, message: '删除项目失败：配置写入未生效' };
+  }
+  return { ok: true, trashId };
+}
+
+/** 从回收站快照恢复自定义项目（保留原 id；简称被占用或 id 已存在时拒绝恢复并保留回收站条目）。 */
+export function restoreProjectFromTrash(entry: TrashEntry): { ok: boolean; message?: string; project?: CustomProjectDef } {
+  if (entry.kind !== 'project') return { ok: false, message: '不是项目回收记录' };
+  const raw = entry.payload;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, message: '项目回收记录已损坏，无法恢复' };
+  const o = raw as Record<string, unknown>;
+  const id = cleanText(o.id, 80);
+  const shortName = cleanText(o.shortName, 60);
+  const name = cleanText(o.name, 60);
+  if (!id || !shortName || !name) return { ok: false, message: '项目回收记录已损坏，无法恢复' };
+  const store = readStore();
+  if (store.custom.some((c) => c.id === id)) {
+    return { ok: true, message: '项目已存在，无需恢复' };
+  }
+  if (shortNameTaken(shortName)) return { ok: false, message: `简称已被占用（${shortName}），无法恢复项目` };
+  const project: StoredCustomProjectDef = {
+    id,
+    shortName,
+    name,
+    script: cleanPath(o.script),
+    launchPath: cleanPath(o.launchPath),
+    resourceDir: cleanPath(o.resourceDir),
+    hidden: o.hidden === true,
+  };
+  persistStore({ ...store, custom: [...store.custom, project] });
+  try {
+    const saved = JSON.parse(fs.readFileSync(configFile(), 'utf8')) as { custom?: Array<{ id?: string }> };
+    if (!Array.isArray(saved.custom) || !saved.custom.some((c) => c.id === id)) {
+      return { ok: false, message: '恢复项目失败：配置写入未生效' };
+    }
+  } catch {
+    return { ok: false, message: '恢复项目失败：配置写入未生效' };
+  }
+  return { ok: true, message: `已恢复项目「${shortName}」`, project: toCustomProject(project) };
 }
 
 /** 启动覆盖：内嵌项目与自定义项目都走通用启动器；返回 name 用简称做提示文案。 */

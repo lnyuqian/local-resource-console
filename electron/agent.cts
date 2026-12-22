@@ -6,7 +6,7 @@ import * as path from 'path';
 import { pathToFileURL } from 'url';
 import { buildMediaUrl, getProjectConfigView, listCustomResources, mediaKindFromName } from './assets.cjs';
 import { probeProject, supervisorAction } from './supervisor.cjs';
-import { getWorkspaceSelection, listCollectionSummaries, readCollectionsFile } from './workspace.cjs';
+import { evaluateRuleCollection, getWorkspaceSelection, listCollectionSummaries, readCollectionsFile } from './workspace.cjs';
 import { semanticEncodeQuery } from './semantic.cjs';
 
 /* ============================================================
@@ -578,15 +578,15 @@ export function agentListCollections(): Record<string, unknown> {
   return {
     ok: true,
     total: summaries.length,
-    collections: summaries.map((c) => ({
-      id: c.id, name: c.name, count: c.count, createdAt: c.createdAt, updatedAt: c.updatedAt,
-    })),
-    note: '用 get_collection 传 collection（id 或名称）获取收藏集里的真实资源路径。',
+    collections: summaries.map((c) => (c.kind === 'rule'
+      ? { id: c.id, name: c.name, kind: 'rule', count: null, rule: c.rule, createdAt: c.createdAt, updatedAt: c.updatedAt }
+      : { id: c.id, name: c.name, kind: 'static', count: c.count, createdAt: c.createdAt, updatedAt: c.updatedAt })),
+    note: 'kind=static 为固定快照（count 为保存条目数）；kind=rule 为智能收藏集（count 为 null，需用 get_collection 实时求值）。用 get_collection 传 collection（id 或名称）获取真实资源路径。',
   };
 }
 
-/** 取某个命名收藏集的真实资源（校验仍存在且在资源根内；跨项目按条目所属项目解析）。 */
-export function agentGetCollection(body: Record<string, unknown>): Record<string, unknown> {
+/** 取某个命名收藏集的真实资源：静态快照逐条校验，智能规则实时扫描求值。 */
+export async function agentGetCollection(body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const rawRef = body.collection ?? body.name ?? body.id;
   const ref = typeof rawRef === 'string' ? rawRef.trim() : '';
   if (!ref) throw new AgentRequestError(400, 'COLLECTION_REQUIRED', '请提供 collection（收藏集 id 或名称）');
@@ -595,6 +595,27 @@ export function agentGetCollection(body: Record<string, unknown>): Record<string
     ?? file.collections.find((c) => c.name.toLowerCase() === ref.toLowerCase());
   if (!found) {
     throw new AgentRequestError(404, 'COLLECTION_NOT_FOUND', `找不到收藏集「${ref}」；先用 list_collections 查看可用的收藏集`);
+  }
+  if (found.kind === 'rule') {
+    const evaluated = await evaluateRuleCollection(found.rule ?? {});
+    if (!evaluated.ok) throw new AgentRequestError(500, 'RULE_EVAL_FAILED', evaluated.message || '智能收藏集求值失败');
+    const nowIso = new Date().toISOString();
+    return {
+      ok: true,
+      collection: {
+        id: found.id, name: found.name, kind: 'rule', createdAt: found.createdAt, updatedAt: found.updatedAt,
+        rule: found.rule, evaluatedAt: nowIso,
+      },
+      count: evaluated.items.length,
+      missing: 0,
+      missingProjects: evaluated.missingProjects,
+      scanned: evaluated.scanned,
+      truncated: evaluated.truncated,
+      items: evaluated.items,
+      note: evaluated.truncated
+        ? `规则收藏集实时求值；扫描达到 ${evaluated.scanned} 个媒体文件上限，结果可能不完整。`
+        : '规则收藏集按当前文件实时求值（最新在前）；标签来自已有嵌入索引，未索引文件只按路径匹配关键词。',
+    };
   }
   const projects = new Map(listAgentProjects(true).map((p) => [p.id, p]));
   const tagCache = new Map<string, NormalizedTagIndex | null>();
@@ -610,7 +631,7 @@ export function agentGetCollection(body: Record<string, unknown>): Record<string
   return {
     ok: true,
     collection: {
-      id: found.id, name: found.name, createdAt: found.createdAt, updatedAt: found.updatedAt,
+      id: found.id, name: found.name, kind: 'static', createdAt: found.createdAt, updatedAt: found.updatedAt,
       storedCount: found.items.length,
     },
     count: items.length,
@@ -892,7 +913,7 @@ async function handleBridgeRequest(req: IncomingMessage, res: ServerResponse, in
   if (url.pathname === '/v1/collections/items' && req.method === 'POST') {
     if (!config.tagSearchEnabled) throw new AgentRequestError(403, 'TAG_SEARCH_DISABLED', '资源检索与工作集已在应用中关闭');
     const body = await readJsonBody(req);
-    sendJson(res, 200, agentGetCollection(body));
+    sendJson(res, 200, await agentGetCollection(body));
     return;
   }
   sendJson(res, 404, { ok: false, error: 'NOT_FOUND', message: '未知接口或方法不正确' });

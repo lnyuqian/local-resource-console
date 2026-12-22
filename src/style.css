@@ -545,6 +545,18 @@
   .collection-del:hover { background: rgba(245,86,111,.16); color: var(--ph-danger); opacity: 1; }
   .collections-list .collection-empty { padding: 6px 4px; text-align: left; line-height: 1.5; }
 
+  /* ===== 2026-12-22 P1：智能收藏集表单 / 撤销 toast / 模型内存状态 ===== */
+  .toast-fixed.show { pointer-events: auto; gap: 10px; height: auto; min-height: 28px; padding: 4px 10px; white-space: normal; overflow: visible; }
+  .toast-undo { flex: none; height: 22px; padding: 0 9px; border: 0; border-radius: 5px; background: rgba(255,255,255,.14); color: var(--ph-text); font-family: inherit; font-size: 11.5px; cursor: pointer; }
+  .toast-undo:hover { background: rgba(255,255,255,.24); }
+  .rule-tags-row { display: flex; align-items: center; gap: 8px; }
+  .rule-tags-row .field { flex: 1; min-width: 0; }
+  .rule-tag-match { flex: none; width: 104px; }
+  .rule-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .rule-two-col .field { width: 100%; box-sizing: border-box; }
+  .embed-model-mem { margin-top: 6px; font-size: 10.5px; line-height: 1.45; color: var(--ph-soft); word-break: break-word; }
+  .embed-model-mem[data-semantic="ready"], .embed-model-mem[data-index="active"] { color: var(--ph-muted); }
+
   /* ===== 2026-12-21: 接力按钮 / 自定义菜单 / 设置里的工具列表 ===== */
   .relay-btn { flex: none; }
   .relay-menu { min-width: 224px; max-width: min(320px, calc(100vw - 12px)); max-height: calc(100vh - 12px); overflow-y: auto; }

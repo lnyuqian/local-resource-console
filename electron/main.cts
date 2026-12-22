@@ -20,14 +20,16 @@ import {
 } from './assets.cjs';
 import { probeProject, supervisorAction } from './supervisor.cjs';
 import { rescanWorkflows } from './workflows.cjs';
-import { embedPause, embedRetag, embedStart, embedStatus, embedTags, ensureTagDefs, getEmbedSettings, saveEmbedSettings, tagDeleteDef, tagSaveDef } from './embed.cjs';
+import { embedPause, embedRetag, embedStart, embedStatus, embedTags, ensureTagDefs, getEmbedSettings, isEmbedWorkerActive, restoreTagDefFromTrash, saveEmbedSettings, tagDeleteDef, tagSaveDef } from './embed.cjs';
 import { getIndexWatchState, startIndexWatch, stopIndexWatch } from './index-watch.cjs';
 import { runEmbedHealthCheck } from './embed-health.cjs';
 import { startFileDrag } from './drag.cjs';
 import { agentSearchSemantic, agentSearchTags, buildAgentConfigView, saveAgentConfigPatch, startAgentBridge, stopAgentBridge } from './agent.cjs';
-import { createCollectionFromSelection, deleteCollection, listCollectionSummaries, setWorkspaceSelection } from './workspace.cjs';
-import { getRelayConfigView, openPathsDefault, openPathsWithTool, revealPaths, saveRelayTools } from './relay.cjs';
-import { stopSemanticWorker } from './semantic.cjs';
+import { createCollectionFromSelection, createRuleCollection, deleteCollection, evaluateRuleCollection, listCollectionSummaries, readCollectionsFile, restoreCollectionFromTrash, setWorkspaceSelection } from './workspace.cjs';
+import { getRelayConfigView, openPathsDefault, openPathsWithTool, restoreRelayToolFromTrash, revealPaths, saveRelayTools } from './relay.cjs';
+import { semanticWorkerStatus, stopSemanticWorker } from './semantic.cjs';
+import { restoreProjectFromTrash } from './project-config.cjs';
+import { getTrashEntry, listTrashEntries, removeTrashEntry } from './safety.cjs';
 
 const APP_NAME = '本机资源管理器';
 const isSmoke = process.argv.includes('--smoke');
@@ -274,6 +276,25 @@ ipcMain.handle('embed:get-settings', () => getEmbedSettings());
 ipcMain.handle('embed:save-settings', (_event, patch: unknown) => saveEmbedSettings((patch && typeof patch === 'object' ? patch : {}) as { modelPath?: unknown; autoIndexEnabled?: unknown }));
 ipcMain.handle('embed:watch-status', () => getIndexWatchState());
 ipcMain.handle('embed:health-check', () => runEmbedHealthCheck());
+ipcMain.handle('embed:runtime-status', () => {
+  let indexState = 'idle';
+  let indexed = 0;
+  let total = 0;
+  let indexMessage: string | undefined;
+  try {
+    const st = embedStatus();
+    indexState = st.state;
+    indexed = st.indexed;
+    total = st.total;
+    indexMessage = st.message;
+  } catch { /* 读取失败时只报告语义状态 */ }
+  return {
+    ok: true,
+    semantic: semanticWorkerStatus(),
+    index: { state: indexState, indexed, total, active: isEmbedWorkerActive(), ...(indexMessage ? { message: indexMessage } : {}) },
+    memory: { free: os.freemem(), total: os.totalmem() },
+  };
+});
 
 ipcMain.handle('workflows:rescan', (_event, projectId: unknown) => rescanWorkflows(projectId));
 ipcMain.handle('tags:defs', () => ensureTagDefs());
@@ -329,9 +350,41 @@ ipcMain.handle('collections:create', (_event, name: unknown) => {
   const result = createCollectionFromSelection(name);
   return { ...result, collections: listCollectionSummaries() };
 });
+ipcMain.handle('collections:create-rule', (_event, name: unknown, rule: unknown) => createRuleCollection(name, rule));
+ipcMain.handle('collections:resolve', async (_event, id: unknown) => {
+  const key = typeof id === 'string' ? id.trim() : '';
+  const record = readCollectionsFile().collections.find((c) => c.id === key);
+  if (!record) return { ok: false, message: '找不到收藏集', items: [], scanned: 0, truncated: false, missingProjects: [] };
+  if (record.kind !== 'rule' || !record.rule) {
+    return { ok: true, items: [], scanned: 0, truncated: false, missingProjects: [] };
+  }
+  return evaluateRuleCollection(record.rule);
+});
 ipcMain.handle('collections:delete', (_event, id: unknown) => {
   const result = deleteCollection(id);
   return { ...result, collections: listCollectionSummaries() };
+});
+
+/* ---- 回收站：最近删除清单与撤销 ---- */
+ipcMain.handle('trash:list', () => ({ ok: true, entries: listTrashEntries() }));
+ipcMain.handle('trash:undo', (_event, id: unknown) => {
+  const entry = getTrashEntry(id);
+  if (!entry) return { ok: false, message: '找不到可撤销的删除记录（可能已撤销或已过期）' };
+  let result: { ok: boolean; message?: string } & Record<string, unknown>;
+  if (entry.kind === 'project') {
+    const res = restoreProjectFromTrash(entry);
+    result = { ...res, config: res.ok ? getProjectConfigView() : undefined };
+  } else if (entry.kind === 'collection') {
+    result = { ...restoreCollectionFromTrash(entry) };
+  } else if (entry.kind === 'relay-tool') {
+    result = { ...restoreRelayToolFromTrash(entry) };
+  } else if (entry.kind === 'tag-def') {
+    result = { ...restoreTagDefFromTrash(entry) };
+  } else {
+    result = { ok: false, message: '不支持的回收记录类型' };
+  }
+  if (result.ok) removeTrashEntry(entry.id);
+  return { ...result, kind: entry.kind };
 });
 
 /* ---- 接力动作：可配置外部工具 / 资源管理器显示 / 默认打开 ---- */

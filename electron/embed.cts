@@ -3,6 +3,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { getEmbedRoots } from './assets.cjs';
+import { backupBeforeWrite, pushTrashEntry, removeTrashEntry, type TrashEntry } from './safety.cjs';
 
 export type EmbedState = 'idle' | 'running' | 'paused' | 'done' | 'error';
 
@@ -233,6 +234,32 @@ function isWorkerAlive(): boolean {
   }
 }
 
+/** 索引/重新打标 worker 是否仍持有模型内存（供语义查询侧做互斥判断）。 */
+export function isEmbedWorkerActive(): boolean {
+  return isWorkerAlive();
+}
+
+/**
+ * 索引 worker 启动前释放语义模型：两者同时加载约 1.7GB + 3.5GB，本机内存紧张。
+ * 用运行期 require 避免 embed ↔ semantic 的顶层循环依赖；失败不影响索引启动。
+ */
+function releaseSemanticModelForIndex(): boolean {
+  try {
+    const sem = require('./semantic.cjs') as {
+      semanticWorkerStatus: () => { ready: boolean; loading: boolean };
+      stopSemanticWorker: (reason?: string) => void;
+    };
+    const st = sem.semanticWorkerStatus();
+    if (st.ready || st.loading) {
+      sem.stopSemanticWorker('index');
+      return true;
+    }
+  } catch {
+    /* 语义模块不可用时忽略 */
+  }
+  return false;
+}
+
 interface ParsedProgress {
   exists: boolean;
   state: EmbedState;
@@ -293,6 +320,7 @@ export function embedStart(): EmbedResult {
       return { ok: true, message: '索引已在运行' };
     }
 
+    const releasedSemantic = releaseSemanticModelForIndex();
     const model = resolveConfiguredModel();
     if (!model.ok) return { ok: false, message: model.message };
 
@@ -379,7 +407,7 @@ export function embedStart(): EmbedResult {
     } catch {
       /* ignore */
     }
-    return { ok: true, message: `已启动索引任务（PID ${pid}）` };
+    return { ok: true, message: `已启动索引任务（PID ${pid}）${releasedSemantic ? '（已释放语义模型内存）' : ''}` };
   } catch (err) {
     return { ok: false, message: `启动索引失败：${String(err)}` };
   }
@@ -555,6 +583,7 @@ export interface TagDefResult {
   ok: boolean;
   message?: string;
   defs?: TagDefs;
+  trashId?: string;
 }
 
 export function tagDefsFile(): string {
@@ -668,6 +697,7 @@ function writeTagDefs(defs: TagDefs): void {
   const tmp = `${f}.tmp`;
   const text = JSON.stringify(defs, null, 2);
   try {
+    backupBeforeWrite(f, 'tag-defs');
     fs.writeFileSync(tmp, text, 'utf8');
     try {
       fs.renameSync(tmp, f);
@@ -780,16 +810,61 @@ export function tagDeleteDef(label: unknown): TagDefResult {
     if (nextTags.length === defs.tags.length) {
       return { ok: true, message: '标签不存在，无需删除', defs };
     }
+    const removed = defs.tags.filter((t) => candidates.has(t.label));
+    let trashId = '';
+    try {
+      trashId = pushTrashEntry('tag-def', raw, removed);
+    } catch (err) {
+      return { ok: false, message: `回收站写入失败，已取消删除：${String(err)}` };
+    }
     const nextDefs: TagDefs = {
       threshold: defs.threshold,
       taxonomyVersion: defs.taxonomyVersion ?? TAXONOMY_VERSION,
       dimensions: defs.dimensions,
       tags: nextTags,
     };
-    writeTagDefs(nextDefs);
-    return { ok: true, message: '已删除标签', defs: nextDefs };
+    try {
+      writeTagDefs(nextDefs);
+    } catch (err) {
+      removeTrashEntry(trashId);
+      return { ok: false, message: `删除标签失败：${String(err)}` };
+    }
+    return { ok: true, message: '已删除标签（可撤销）', defs: nextDefs, trashId };
   } catch (err) {
     return { ok: false, message: `删除标签失败：${String(err)}` };
+  }
+}
+
+/** 从回收站快照恢复被删除的标签定义（按标签名去重；同名标签已存在则跳过）。 */
+export function restoreTagDefFromTrash(entry: TrashEntry): TagDefResult {
+  if (entry.kind !== 'tag-def') return { ok: false, message: '不是标签定义回收记录' };
+  if (!Array.isArray(entry.payload)) return { ok: false, message: '标签回收记录已损坏，无法恢复' };
+  const removed: TagDef[] = [];
+  for (const item of entry.payload) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const o = item as Record<string, unknown>;
+    if (typeof o.label !== 'string' || !o.label.trim() || typeof o.prototype !== 'string' || !o.prototype.trim()) continue;
+    const group = o.group === 'audio' ? 'audio' : 'visual';
+    const def: TagDef = { label: o.label, prototype: o.prototype, group };
+    if (typeof o.dimension === 'string' && o.dimension.trim()) def.dimension = o.dimension;
+    removed.push(def);
+  }
+  if (removed.length === 0) return { ok: false, message: '标签回收记录已损坏，无法恢复' };
+  try {
+    const defs = ensureTagDefs();
+    const existing = new Set(defs.tags.map((t) => t.label));
+    const toAdd = removed.filter((t) => !existing.has(t.label));
+    if (toAdd.length === 0) return { ok: true, message: '标签已存在，无需恢复', defs };
+    const nextDefs: TagDefs = {
+      threshold: defs.threshold,
+      taxonomyVersion: defs.taxonomyVersion ?? TAXONOMY_VERSION,
+      dimensions: defs.dimensions,
+      tags: [...defs.tags, ...toAdd],
+    };
+    writeTagDefs(nextDefs);
+    return { ok: true, message: `已恢复标签「${toAdd.map((t) => t.label).join('、')}」`, defs: nextDefs };
+  } catch (err) {
+    return { ok: false, message: `恢复标签失败：${String(err)}` };
   }
 }
 
@@ -804,6 +879,7 @@ export function embedRetag(projectId: unknown): EmbedResult {
     if (st.state === 'running' || st.state === 'paused' || isWorkerAlive()) {
       return { ok: false, message: '索引进行中，无法重新打标' };
     }
+    const releasedSemantic = releaseSemanticModelForIndex();
     const model = resolveConfiguredModel();
     if (!model.ok) return { ok: false, message: model.message };
     ensureTagDefs();
@@ -862,7 +938,7 @@ export function embedRetag(projectId: unknown): EmbedResult {
       return { ok: false, message: '重新打标进程未能创建（无 PID）' };
     }
     try { fs.writeFileSync(workerPidFile(), String(pidNum), 'utf8'); } catch { /* ignore */ }
-    return { ok: true, message: '已开始重新打标' };
+    return { ok: true, message: `已开始重新打标${releasedSemantic ? '（已释放语义模型内存）' : ''}` };
   } catch (err) {
     return { ok: false, message: `重新打标失败：${String(err)}` };
   }

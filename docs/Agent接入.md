@@ -55,8 +55,8 @@ node agent/lrc-agent.mjs mcp
 | `find_resources` | 按标签和/或文件名关键词查找真实资源 | `project?`、`tags?`、`query?`、`match?`、`kind?`、`limit?`、`offset?` |
 | `search_semantic` | 自然语言语义搜索（EmbeddingGemma 2 查询向量 × 媒体向量余弦相似度） | `query`、`project?`、`kind?`、`limit?`、`offset?` |
 | `get_selection` | 读取用户在界面中当前选中的文件（只读） | 无参数 |
-| `list_collections` | 列出命名收藏集（id、名称、数量、时间） | 无参数 |
-| `get_collection` | 读取某收藏集里的真实资源（校验仍存在且在资源根内） | `collection`（id 或名称） |
+| `list_collections` | 列出命名收藏集（id、名称、`kind`、数量、时间）；`static` 带保存条目数，`rule` 带规则且 `count` 为 `null`（实时求值需调用 `get_collection`） | 无参数 |
+| `get_collection` | 读取收藏集的真实资源：静态快照逐条校验仍存在且在资源根内；智能收藏集按规则实时扫描求值 | `collection`（id 或名称） |
 
 补充说明：
 
@@ -69,8 +69,9 @@ node agent/lrc-agent.mjs mcp
 - 标签查询匹配的是标签名与文件名/相对路径，不会重新运行嵌入模型，也不是自然语言向量检索。
 - `search_semantic` 才做真正的向量检索：用常驻的 Python 语义查询服务（`tools/semantic_query.py`）把 `query` 编码为 768 维向量（检索前缀 `task: search result | query: `），再与各项目 `embed/index/<项目id>/vectors.jsonl` 中的媒体向量做余弦相似度。**需要项目已生成向量索引**（先在应用里启动嵌入索引/重新索引）；没有索引时返回明确错误。首次查询会加载本地文本模型（本机约 25–45 秒，取决于资源占用），之后单次约 0.1–1 秒；应用退出会回收该子进程。
 - `search_semantic` 的结果 `score` 是相对排序参考（跨模态分数未校准）；可用 `kind` 限定类型；返回 `name / relativePath / path / fileUrl / url / kind / size / mtime / tags / score`，只包含文件仍存在、位于资源根内且大小/mtime 与索引签名一致的条目（过期条目会被跳过，重新索引后恢复）。结果可跨项目子目录。
-- `get_selection` 返回 `{projectId, project, selectedCount, count, missing, updatedAt, items[]}`；`items` 与 `find_resources` 的资源对象一致。`get_collection` 返回 `{collection, count, missing, items[]}`（`count` 为仍可用的条目数，`missing` 为已删除/移走的数量）。
-- 以上四个工具与 `search_tags`、`find_resources` 一样受「资源检索与工作集」开关（`tagSearchEnabled`）控制；被 `get_selection`/`list_collections`/`get_collection` 暴露的绝对路径同样属于本机路径，仅向可信客户端开放。
+- `get_selection` 返回 `{projectId, project, selectedCount, count, missing, updatedAt, items[]}`；`items` 与 `find_resources` 的资源对象一致。`get_collection` 对静态收藏集返回 `{collection: {..., kind: "static", storedCount}, count, missing, items[]}`（`count` 为仍可用的条目数，`missing` 为已删除/移走的数量）。
+- **智能收藏集**（界面第三栏「＋ 新建规则」创建）：规则结构 `{projectId, keywords, tags[], tagMatch: "all"|"any", kind, sinceDays}`。`projectId` 为空表示所有未隐藏项目；`keywords` 为空格分隔的多个词（全部命中，匹配相对路径与标签文本）；`tags` 可省略 `#`；`kind` 为 `image/video/audio/design/model/file/other` 或空；`sinceDays` 为 `0`（不限）或 `1/3/7/30`（最近 N×24 小时）。条件之间为 AND。`get_collection` 每次调用都实时扫描文件系统求值（不保存文件清单），返回 `{collection: {..., kind: "rule", rule, evaluatedAt}, count, missingProjects, scanned, truncated, items[]}`；`items` 为最新在前，包含 `projectId/projectName/name/relativePath/path/fileUrl/url/kind/size/mtime/tags`。标签来自已有嵌入索引（`tags.json`）；未索引文件只按路径关键词/类型/时间匹配。扫描上限 50000 个媒体文件，达到上限时 `truncated: true`。
+- 以上四个工具与 `search_tags`、`find_resources` 一样受「资源检索与工作集」开关（`tagSearchEnabled`）控制；被 `get_selection`/`list_collections`/`get_collection` 暴露的绝对路径同样属于本机路径，仅向可信客户端开放。语义查询文本模型与索引 worker 互斥加载：索引运行/暂停期间调用 `search_semantic` 会返回「索引任务正在运行，为避免内存不足已暂缓语义查询…」；启动索引前会停止语义模型；语义模型空闲超时（默认 120 秒，`LRC_SEMANTIC_IDLE_MS`）会自动卸载，下次查询重新加载。
 
 ## CLI 使用
 
