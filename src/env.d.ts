@@ -200,6 +200,8 @@ interface SemanticSearchHit {
   mtime: string;
   tags: string[];
   score: number;
+  scorePercentile?: number;
+  scoreKindCount?: number;
 }
 
 interface SemanticSearchResponse {
@@ -209,6 +211,8 @@ interface SemanticSearchResponse {
   results?: SemanticSearchHit[];
   total?: number;
   indexed?: number;
+  skipped?: { stale: number; missing: number; kindFiltered: number };
+  scoreByKind?: Record<string, { count: number; min: number; median: number; max: number }>;
 }
 
 interface CollectionSummary {
@@ -263,6 +267,60 @@ interface TrashUndoResult {
   collections?: CollectionSummary[];
   tools?: RelayTool[];
   defs?: TagDefs;
+}
+
+interface BackupVersion {
+  kind: string;
+  name: string;
+  size: number;
+  mtimeMs: number;
+  createdAt: string;
+}
+
+interface TrashEntryView {
+  id: string;
+  kind: 'project' | 'collection' | 'relay-tool' | 'tag-def';
+  label: string;
+  deletedAt: string;
+}
+
+interface SafetyListResult {
+  ok: boolean;
+  message?: string;
+  trash: TrashEntryView[];
+  backups: BackupVersion[];
+  config?: ProjectConfigView;
+  collections?: CollectionSummary[];
+  tools?: RelayTool[];
+  defs?: TagDefs;
+  kind?: string;
+}
+
+interface ProjectIndexTrust {
+  projectId: string;
+  projectName: string;
+  hidden: boolean;
+  hasIndex: boolean;
+  indexMode: 'multimodal' | 'text' | 'unknown' | 'none';
+  indexModeLabel: string;
+  lastIndexedAt: string | null;
+  vectors: number;
+  validVectors: number;
+  staleVectors: number;
+  missingVectors: number;
+  invalidVectorLines: number;
+  totalFiles: number;
+  taggedFiles: number;
+  tagCoverage: number;
+  vectorCoverage: number;
+  scannedTruncated: boolean;
+}
+
+interface IndexTrustResult {
+  ok: boolean;
+  message?: string;
+  projects: ProjectIndexTrust[];
+  generatedAt?: string;
 }
 
 interface EmbedRuntimeStatus {
@@ -412,6 +470,7 @@ declare global {
       embedWatchStatus?: () => Promise<IndexWatchState>;
       embedHealthCheck?: () => Promise<EmbedHealthResult>;
       embedRuntimeStatus?: () => Promise<EmbedRuntimeStatus>;
+      embedIndexTrust?: () => Promise<IndexTrustResult>;
       embedTags: (projectId: string) => Promise<EmbedTagsResult>;
       getEmbedSettings?: () => Promise<EmbedSettingsResult>;
       saveEmbedSettings?: (patch: { modelPath?: string; autoIndexEnabled?: boolean }) => Promise<EmbedSettingsResult>;
@@ -441,6 +500,11 @@ declare global {
       collectionResolve?: (id: string) => Promise<CollectionResolveResult>;
       collectionDelete?: (id: string) => Promise<CollectionDeleteResult>;
       trashUndo?: (id: string) => Promise<TrashUndoResult>;
+      setViewState?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; message?: string }>;
+      safetyList?: () => Promise<SafetyListResult>;
+      safetyPurge?: (id: string) => Promise<SafetyListResult>;
+      safetyClearTrash?: () => Promise<SafetyListResult>;
+      safetyRestoreBackup?: (payload: { kind: string; name: string }) => Promise<SafetyListResult>;
       relayGetConfig?: () => Promise<RelayConfigResult>;
       relaySaveConfig?: (patch: { tools: RelayTool[] }) => Promise<RelayConfigSaveResult>;
       relayOpenWith?: (toolId: string, paths: string[]) => Promise<RelayActionResult>;

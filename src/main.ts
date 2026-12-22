@@ -219,6 +219,8 @@ interface SemanticSearchHit {
   mtime: string;
   tags: string[];
   score: number;
+  scorePercentile?: number;
+  scoreKindCount?: number;
 }
 
 interface SemanticSearchResponse {
@@ -228,6 +230,8 @@ interface SemanticSearchResponse {
   results?: SemanticSearchHit[];
   total?: number;
   indexed?: number;
+  skipped?: { stale: number; missing: number; kindFiltered: number };
+  scoreByKind?: Record<string, { count: number; min: number; median: number; max: number }>;
 }
 
 type SemanticSearchStatus = 'idle' | 'loading' | 'done' | 'error';
@@ -240,6 +244,7 @@ interface SemanticState {
   byPath: Record<string, SemanticSearchHit>;
   message?: string;
   total?: number;
+  skipped?: { stale: number; missing: number; kindFiltered: number };
 }
 
 interface CollectionSummary {
@@ -299,6 +304,60 @@ interface TrashUndoResult {
   collections?: CollectionSummary[];
   tools?: RelayTool[];
   defs?: TagDefs;
+}
+
+interface BackupVersion {
+  kind: string;
+  name: string;
+  size: number;
+  mtimeMs: number;
+  createdAt: string;
+}
+
+interface TrashEntryView {
+  id: string;
+  kind: 'project' | 'collection' | 'relay-tool' | 'tag-def';
+  label: string;
+  deletedAt: string;
+}
+
+interface SafetyListResult {
+  ok: boolean;
+  message?: string;
+  trash: TrashEntryView[];
+  backups: BackupVersion[];
+  config?: ProjectConfigView;
+  collections?: CollectionSummary[];
+  tools?: RelayTool[];
+  defs?: TagDefs;
+  kind?: string;
+}
+
+interface ProjectIndexTrust {
+  projectId: string;
+  projectName: string;
+  hidden: boolean;
+  hasIndex: boolean;
+  indexMode: 'multimodal' | 'text' | 'unknown' | 'none';
+  indexModeLabel: string;
+  lastIndexedAt: string | null;
+  vectors: number;
+  validVectors: number;
+  staleVectors: number;
+  missingVectors: number;
+  invalidVectorLines: number;
+  totalFiles: number;
+  taggedFiles: number;
+  tagCoverage: number;
+  vectorCoverage: number;
+  scannedTruncated: boolean;
+}
+
+interface IndexTrustResult {
+  ok: boolean;
+  message?: string;
+  projects: ProjectIndexTrust[];
+  generatedAt?: string;
 }
 
 interface CollectionsListResult {
@@ -398,6 +457,7 @@ interface RendererApi {
   embedWatchStatus?(): Promise<IndexWatchState>;
   embedHealthCheck?(): Promise<EmbedHealthResult>;
   embedRuntimeStatus?(): Promise<EmbedRuntimeStatus>;
+  embedIndexTrust?(): Promise<IndexTrustResult>;
   tagDefs?(): Promise<TagDefs>;
   tagSaveDef?(tag: TagDef, threshold?: number): Promise<TagDefSaveResult>;
   tagDeleteDef?(label: string): Promise<TagDefSaveResult>;
@@ -421,6 +481,11 @@ interface RendererApi {
   collectionResolve?(id: string): Promise<CollectionResolveResult>;
   collectionDelete?(id: string): Promise<CollectionDeleteResult>;
   trashUndo?(id: string): Promise<TrashUndoResult>;
+  setViewState?(payload: Record<string, unknown>): Promise<{ ok: boolean; message?: string }>;
+  safetyList?(): Promise<SafetyListResult>;
+  safetyPurge?(id: string): Promise<SafetyListResult>;
+  safetyClearTrash?(): Promise<SafetyListResult>;
+  safetyRestoreBackup?(payload: { kind: string; name: string }): Promise<SafetyListResult>;
   relayGetConfig?(): Promise<RelayConfigResult>;
   relaySaveConfig?(patch: { tools: RelayTool[] }): Promise<RelayConfigSaveResult>;
   relayOpenWith?(toolId: string, paths: string[]): Promise<RelayActionResult>;
@@ -447,7 +512,7 @@ const state = {
   showProjectSettings: false,
   projectAddOpen: false,
   embedModelPath: '',
-  settingsTab: 'projects' as 'projects' | 'mcp-cli',
+  settingsTab: 'projects' as 'projects' | 'mcp-cli' | 'safety',
   agentConfig: null as AgentConfigView | null,
   agentSaving: false,
   agentTagQuery: '',
@@ -500,6 +565,10 @@ const state = {
   embedWatchError: '',
   embedAutoSaving: false,
   embedHealth: null as EmbedHealthResult | null,
+  safetyData: null as SafetyListResult | null,
+  safetyLoading: false,
+  indexTrust: null as IndexTrustResult | null,
+  indexTrustLoading: false,
   embedHealthLoading: false,
   embedHealthError: '',
   embedHealthSeq: 0,
@@ -607,24 +676,27 @@ function appTemplate(): string {
 
       <section class="dock col-filters" aria-label="筛选">
         <button class="collapsed-bar col3-bar" type="button" data-action="toggle-col3" title="展开筛选面板" aria-label="展开筛选面板"><span class="collapsed-arrow" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span><span class="collapsed-icon" aria-hidden="true">${ICON_FOLDER}</span></button>
-        <div class="dock-tabs">
-          <button class="dock-tab active" type="button">筛选</button>
-          <span class="dock-tools">
-            <button class="icon-btn" type="button" title="折叠" aria-label="折叠" data-action="collapse-filters"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
-          </span>
-        </div>
         <div class="filters-body" id="filtersBody">
-          <div class="filters-top" id="filtersTop">
+          <section class="filters-panel filters-top-panel" id="filtersTopPanel" aria-label="筛选面板">
+            <div class="dock-tabs filters-top-tabs">
+              <button class="dock-tab active" type="button">筛选</button>
+              <span class="dock-tools">
+                <button class="icon-btn" type="button" title="折叠" aria-label="折叠" data-action="collapse-filters"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+              </span>
+            </div>
+            <div class="filters-top" id="filtersTop">
             <div>
               <div class="group-label folder-head" id="folderHead"><span>文件夹</span></div>
               <div class="folder-list" id="folderList"><div class="wf-empty">加载中…</div></div>
             </div>
           </div>
+          </section>
 
           <div class="filters-splitter" id="filtersSplitter" role="separator" aria-orientation="horizontal" aria-label="拖动调整上下栏高度"></div>
 
-        <div class="filters-bottom" id="filtersBottom">
-        <div class="dock-tabs filters-bottom-tabs"><button class="dock-tab active" type="button">索引</button></div>
+          <section class="filters-panel filters-bottom-panel" id="filtersBottomPanel" aria-label="索引面板">
+            <div class="dock-tabs filters-bottom-tabs"><button class="dock-tab active" type="button">索引</button></div>
+            <div class="filters-bottom" id="filtersBottom">
             <div class="collections-block">
               <div class="group-label">
                 <span>收藏集</span>
@@ -661,7 +733,8 @@ function appTemplate(): string {
               </div>
               <div class="embed-model-mem" id="embedModelMem" role="status" aria-live="off">模型内存：检查中…</div>
             </div>
-          </div>
+            </div>
+          </section>
         </div>
       </section>
 
@@ -707,6 +780,7 @@ function appTemplate(): string {
           <button class="select relay-btn" id="relayBtn" type="button" title="对选中资源执行接力动作" disabled>接力 ▾</button>
           <button class="icon-btn" type="button" title="网格密度" aria-label="网格密度" data-action="grid-density">${ICON_GRID}</button>
         </div>
+        <div class="semantic-skip-bar" id="semanticSkipBar" hidden><span id="semanticSkipText"></span><button class="link" id="semanticUpdateBtn" type="button" title="对已修改/新增的文件执行增量索引，完成后重新搜索">立即更新索引</button></div>
         <div class="masonry" id="masonry"></div>
       </section>
     </div>
@@ -831,6 +905,16 @@ function appTemplate(): string {
       <div class="health-summary is-loading" id="embedHealthSummary" role="status" aria-live="polite">正在检查模型、Python 依赖与资源目录…</div>
       <div class="health-list" id="embedHealthList" role="list" aria-label="体检项目"></div>
       <div class="modal-actions"><button class="btn compact" id="embedHealthRerun" type="button">重新体检</button><button class="btn compact primary" id="embedHealthDone" type="button">关闭</button></div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="indexTrustModal" hidden>
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="indexTrustTitle">
+      <div class="modal-head"><b id="indexTrustTitle">索引可信度仪表</b><button class="icon-btn" id="indexTrustClose" type="button" aria-label="关闭">${ICON_CLOSE}</button></div>
+      <div class="health-summary" id="indexTrustSummary" role="status" aria-live="polite">正在统计索引…</div>
+      <div class="index-trust-list" id="indexTrustList" role="list" aria-label="各项目索引可信度"></div>
+      <div class="modal-hint">口径与语义搜索一致：只统计资源目录当前仍存在、类型为媒体的文件；向量需 size 相等且 mtime 差 ≤2 秒才算有效。全模态向量来自 EmbeddingGemma 2 图像/音频/文本编码器；文本降级向量语义质量较低。标签覆盖率 = 有嵌入标签的媒体文件数 / 媒体文件总数。本统计只读，不写回索引。</div>
+      <div class="modal-actions"><button class="btn compact" id="indexTrustRefresh" type="button">重新统计</button><button class="btn compact primary" id="indexTrustDone" type="button">关闭</button></div>
     </div>
   </div>
   `;
@@ -1299,12 +1383,19 @@ async function searchAgentTagPreview(): Promise<void> {
   }
 }
 
-function settingsTabsHtml(active: 'projects' | 'mcp-cli'): string {
-  const projectsActive = active === 'projects';
+function settingsTabsHtml(active: 'projects' | 'mcp-cli' | 'safety'): string {
+  const tabs: Array<{ id: 'projects' | 'mcp-cli' | 'safety'; label: string }> = [
+    { id: 'projects', label: '项目设置' },
+    { id: 'mcp-cli', label: 'MCP-CLI' },
+    { id: 'safety', label: '数据安全' },
+  ];
+  const buttons = tabs.map((t) => {
+    const on = active === t.id;
+    return `<button class="dock-tab${on ? ' active' : ''}" type="button" role="tab" id="settingsTab-${t.id}" aria-controls="settingsPanel-${t.id}" aria-selected="${on}" tabindex="${on ? 0 : -1}" data-action="settings-tab" data-tab="${t.id}">${t.label}</button>`;
+  }).join('');
   return `<div class="dock-tabs settings-tabs">
     <div class="settings-tablist" role="tablist" aria-label="设置面板">
-      <button class="dock-tab${projectsActive ? ' active' : ''}" type="button" role="tab" id="settingsTab-projects" aria-controls="settingsPanel-projects" aria-selected="${projectsActive}" tabindex="${projectsActive ? 0 : -1}" data-action="settings-tab" data-tab="projects">项目设置</button>
-      <button class="dock-tab${projectsActive ? '' : ' active'}" type="button" role="tab" id="settingsTab-mcp-cli" aria-controls="settingsPanel-mcp-cli" aria-selected="${!projectsActive}" tabindex="${projectsActive ? -1 : 0}" data-action="settings-tab" data-tab="mcp-cli">MCP-CLI</button>
+      ${buttons}
     </div>
     <span class="dock-tools"><button class="icon-btn" type="button" title="收起面板" aria-label="收起面板" data-action="toggle-col2"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button></span>
   </div>`;
@@ -1382,6 +1473,83 @@ function renderAgentPanelHtml(view: AgentConfigView | null): string {
         <span class="agent-foot-note">仅保存在本机 · 所有工具请求只走回环桥</span>
       </div>
     </section>`;
+}
+
+const SAFETY_KIND_LABEL: Record<string, string> = {
+  project: '项目', collection: '收藏集', 'relay-tool': '接力工具', 'tag-def': '标签定义',
+  'project-config': '项目配置', collections: '收藏集备份', 'relay-tools': '接力工具备份', 'tag-defs': '标签定义备份',
+};
+
+function formatSafetyTime(iso: string): string {
+  const ms = Date.parse(String(iso || ''));
+  if (!Number.isFinite(ms)) return String(iso || '');
+  const d = new Date(ms);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function formatSafetySize(n: number): string {
+  const v = Number(n) || 0;
+  if (v >= 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB`;
+  if (v >= 1024) return `${(v / 1024).toFixed(1)} KB`;
+  return `${v} B`;
+}
+
+function renderSafetyPanelHtml(data: SafetyListResult | null): string {
+  const loading = state.safetyLoading && !data;
+  const trash = Array.isArray(data?.trash) ? data.trash : [];
+  const backups = Array.isArray(data?.backups) ? data.backups : [];
+  const trashRows = trash.length === 0
+    ? '<div class="wf-empty safety-empty">回收站是空的</div>'
+    : trash.map((e) => `<div class="safety-row" data-trash-row="${esc(e.id)}">
+        <span class="safety-kind">${esc(SAFETY_KIND_LABEL[e.kind] || e.kind)}</span>
+        <b class="safety-label" title="${esc(e.label)}">${esc(e.label)}</b>
+        <small class="safety-time">${esc(formatSafetyTime(e.deletedAt))}</small>
+        <span class="safety-actions"><button class="ps-mini" type="button" data-safety-undo="${esc(e.id)}">恢复</button><button class="ps-mini danger" type="button" data-safety-purge="${esc(e.id)}">永久删除</button></span>
+      </div>`).join('');
+  const ordered = backups.slice().sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const backupRows = ordered.length === 0
+    ? '<div class="wf-empty safety-empty">还没有配置备份（修改项目/收藏集/接力工具/标签定义时自动生成）</div>'
+    : ordered.map((b) => `<div class="safety-row" data-backup-row="${esc(b.kind)}/${esc(b.name)}">
+        <span class="safety-kind">${esc(SAFETY_KIND_LABEL[b.kind] || b.kind)}</span>
+        <b class="safety-label" title="${esc(b.name)}">${esc(formatSafetyTime(b.createdAt))}</b>
+        <small class="safety-time">${esc(formatSafetySize(b.size))}</small>
+        <span class="safety-actions"><button class="ps-mini" type="button" data-safety-restore-kind="${esc(b.kind)}" data-safety-restore-name="${esc(b.name)}" title="把 ${esc(b.kind)} 整份回滚到这个版本（当前状态先自动备份）">回滚到此版本</button></span>
+      </div>`).join('');
+  return `
+    ${settingsTabsHtml('safety')}
+    <section class="ps-body safety-body" id="settingsPanel-safety" role="tabpanel" aria-labelledby="settingsTab-safety">
+      <div class="ps-section-head"><span>回收站</span><span class="ps-head-right"><small>${trash.length} 条</small><button class="ps-mini${trash.length ? ' danger' : ''}" type="button" id="safetyClearTrashBtn" ${trash.length ? '' : 'disabled'} title="永久清空回收站里的所有记录">清空回收站</button></span></div>
+      <div class="ps-hint">删除的自定义项目、收藏集、接力工具、标签定义先进入这里；「恢复」保留原 id 与内容。永久删除后只能靠下方的配置备份回滚。</div>
+      <div class="safety-list" id="safetyTrashList">${loading ? '<div class="wf-empty safety-empty">正在读取回收站与备份…</div>' : trashRows}</div>
+      <div class="ps-section-head safety-backups-head"><span>配置备份</span><span class="ps-head-right"><small>${ordered.length} 份</small><button class="ps-mini" type="button" id="safetyRefreshBtn" title="重新读取回收站与备份列表">刷新</button></span></div>
+      <div class="ps-hint">关键配置每次写盘前自动备份旧版本（内容相同不重复），每类默认保留最近 20 份（环境变量 LRC_BACKUP_KEEP_PER_KIND 可调）。回滚会先自动备份当前状态，再整份恢复所选版本。</div>
+      <div class="safety-list" id="safetyBackupList">${loading ? '' : backupRows}</div>
+    </section>`;
+}
+
+async function loadSafetyData(): Promise<void> {
+  const fn = getApi()?.safetyList;
+  if (typeof fn !== 'function') {
+    state.safetyData = { ok: false, message: '当前版本不支持数据安全面板', trash: [], backups: [] };
+    if (state.showProjectSettings && state.settingsTab === 'safety') renderCol2(false);
+    return;
+  }
+  if (state.safetyLoading) return;
+  state.safetyLoading = true;
+  if (state.showProjectSettings && state.settingsTab === 'safety') renderCol2(false);
+  try {
+    const res = await fn();
+    if (res && Array.isArray(res.trash) && Array.isArray(res.backups)) state.safetyData = res;
+  } catch {
+    /* 保留上一次数据（若有） */
+  }
+  state.safetyLoading = false;
+  if (state.showProjectSettings && state.settingsTab === 'safety') renderCol2(false);
+}
+
+function refreshSafetyIfVisible(): void {
+  if (state.showProjectSettings && state.settingsTab === 'safety') void loadSafetyData();
 }
 
 function renderAgentPanel(): void {
@@ -1679,6 +1847,7 @@ function renderEmbedSettingsHtml(): string {
       <div class="ps-hint">EmbeddingGemma 2 本地模型文件夹；留空时回退环境变量 LRC_EMBED_MODEL。</div>
       <button class="btn compact primary" type="button" data-action="embed-settings-save">保存模型路径</button>
       <button class="btn compact embed-health-entry" id="embedHealthBtn" type="button" aria-haspopup="dialog" title="检查模型目录、Python 依赖与资源目录是否就绪">首次使用向导 · 环境体检</button>
+      <button class="btn compact embed-health-entry" id="indexTrustBtn" type="button" aria-haspopup="dialog" title="查看每个项目的索引模式、有效/过期/缺失向量与标签覆盖率">索引可信度仪表</button>
     </div>`;
 }
 
@@ -1954,7 +2123,9 @@ function renderCol2(_preserveScroll = false): void {
     return;
   }
   if (state.showProjectSettings) {
-    container.innerHTML = state.settingsTab === 'mcp-cli' ? renderAgentPanelHtml(state.agentConfig) : renderProjectSettingsHtml();
+    if (state.settingsTab === 'mcp-cli') container.innerHTML = renderAgentPanelHtml(state.agentConfig);
+    else if (state.settingsTab === 'safety') container.innerHTML = renderSafetyPanelHtml(state.safetyData);
+    else container.innerHTML = renderProjectSettingsHtml();
     return;
   }
   const p = getProjectDef(state.wfProject);
@@ -2182,8 +2353,31 @@ const SEMANTIC_SEARCH_PLACEHOLDER = '语义搜索：描述画面、声音或风�
 const SEMANTIC_DEBOUNCE_MS = 350;
 let semanticDebounceTimer: number | undefined;
 
+function updateSemanticSkipBar(): void {
+  const bar = document.getElementById('semanticSkipBar');
+  if (!bar) return;
+  const sem = state.semantic;
+  const skipped = sem.skipped;
+  const show = state.semanticMode && sem.status === 'done' && !!skipped && (skipped.stale > 0 || skipped.missing > 0);
+  bar.hidden = !show;
+  const textEl = document.getElementById('semanticSkipText');
+  if (show && textEl && skipped) {
+    const parts: string[] = [];
+    if (skipped.stale > 0) parts.push(`过期 ${skipped.stale} 条`);
+    if (skipped.missing > 0) parts.push(`缺失 ${skipped.missing} 条`);
+    textEl.textContent = `语义结果已跳过 ${parts.join(' / ')}（文件已修改或移走，向量索引过期）`;
+    bar.dataset.stale = String(skipped.stale);
+    bar.dataset.missing = String(skipped.missing);
+  } else if (textEl) {
+    textEl.textContent = '';
+    delete bar.dataset.stale;
+    delete bar.dataset.missing;
+  }
+}
+
 function updateSemanticStatus(): void {
   const el = document.getElementById('semanticStatus');
+  updateSemanticSkipBar();
   if (!el) return;
   if (!state.semanticMode) {
     el.hidden = true;
@@ -2203,6 +2397,9 @@ function updateSemanticStatus(): void {
     const total = typeof sem.total === 'number' && sem.total > returned ? sem.total : returned;
     text = `语义命中 ${returned} 项`;
     if (total > returned) text += ` · 显示前 ${returned} / ${total} 项`;
+    if (Object.values(sem.byPath).some((hit) => typeof hit.scorePercentile === 'number')) {
+      text += ' · 相关度=同类型内百分位';
+    }
   } else if (!query) {
     text = '输入描述，跨整个项目进行语义搜索';
   }
@@ -2391,6 +2588,7 @@ function clearSemanticState(): void {
   state.semantic.byPath = {};
   state.semantic.message = undefined;
   state.semantic.total = undefined;
+  state.semantic.skipped = undefined;
   state.semanticRev += 1;
 }
 
@@ -2408,6 +2606,7 @@ function scheduleSemanticSearch(): void {
   state.semantic.byPath = {};
   state.semantic.message = undefined;
   state.semantic.total = undefined;
+  state.semantic.skipped = undefined;
   state.semanticRev += 1;
   if (!query) {
     state.semantic.status = 'idle';
@@ -2441,6 +2640,7 @@ async function runSemanticSearch(projectId: string, query: string, seq: number):
     state.semantic.order = [];
     state.semantic.byPath = {};
     state.semantic.total = undefined;
+    state.semantic.skipped = undefined;
     state.semanticRev += 1;
     renderMasonry();
     return;
@@ -2455,6 +2655,7 @@ async function runSemanticSearch(projectId: string, query: string, seq: number):
       state.semantic.order = [];
       state.semantic.byPath = {};
       state.semantic.total = undefined;
+      state.semantic.skipped = undefined;
     } else {
       const results = Array.isArray(res.results) ? res.results.filter((r) => !!r && typeof r.path === 'string') : [];
       const byPath: Record<string, SemanticSearchHit> = {};
@@ -2466,6 +2667,12 @@ async function runSemanticSearch(projectId: string, query: string, seq: number):
       state.semantic.order = results.map((r) => r.path);
       state.semantic.byPath = byPath;
       state.semantic.total = typeof res.total === 'number' && Number.isFinite(res.total) ? res.total : results.length;
+      const rawSkipped = res.skipped;
+      state.semantic.skipped = rawSkipped ? {
+        stale: Math.max(0, Number(rawSkipped.stale) || 0),
+        missing: Math.max(0, Number(rawSkipped.missing) || 0),
+        kindFiltered: Math.max(0, Number(rawSkipped.kindFiltered) || 0),
+      } : undefined;
       state.semantic.message = undefined;
     }
   } catch {
@@ -2475,6 +2682,7 @@ async function runSemanticSearch(projectId: string, query: string, seq: number):
     state.semantic.order = [];
     state.semantic.byPath = {};
     state.semantic.total = undefined;
+    state.semantic.skipped = undefined;
   }
   state.semanticRev += 1;
   renderMasonry();
@@ -2979,8 +3187,75 @@ async function undoTrash(id: string): Promise<void> {
       await maybeRetagAfterDefChange('已恢复标签，正在重新打标…', '已恢复标签定义，索引后生效');
     }
     toast(res.message || '已撤销');
+    refreshSafetyIfVisible();
   } catch {
     toast('撤销失败');
+  }
+}
+
+async function purgeTrashEntry(id: string): Promise<void> {
+  const fn = getApi()?.safetyPurge;
+  if (typeof fn !== 'function') { toast('当前版本不支持回收站管理'); return; }
+  try {
+    const res = await fn(id);
+    if (res && Array.isArray(res.trash) && state.safetyData) {
+      state.safetyData = { ...state.safetyData, trash: res.trash, backups: Array.isArray(res.backups) ? res.backups : state.safetyData.backups };
+    }
+    toast((res && res.message) || (res && res.ok ? '已永久清除' : '清除失败'));
+    if (state.showProjectSettings && state.settingsTab === 'safety') void loadSafetyData();
+  } catch { toast('清除失败'); }
+}
+
+async function clearSafetyTrash(): Promise<void> {
+  const fn = getApi()?.safetyClearTrash;
+  if (typeof fn !== 'function') { toast('当前版本不支持回收站管理'); return; }
+  try {
+    const res = await fn();
+    if (res && Array.isArray(res.trash) && state.safetyData) {
+      state.safetyData = { ...state.safetyData, trash: res.trash, backups: Array.isArray(res.backups) ? res.backups : state.safetyData.backups };
+    }
+    toast((res && res.message) || (res && res.ok ? '已清空回收站' : '清空失败'));
+    if (state.showProjectSettings && state.settingsTab === 'safety') void loadSafetyData();
+  } catch { toast('清空失败'); }
+}
+
+async function restoreBackupVersion(kind: string, name: string): Promise<void> {
+  const fn = getApi()?.safetyRestoreBackup;
+  if (typeof fn !== 'function') { toast('当前版本不支持备份回滚'); return; }
+  try {
+    const res = await fn({ kind, name });
+    if (!res || !res.ok) {
+      toast((res && res.message) || '回滚失败');
+      return;
+    }
+    if (kind === 'project-config') {
+      if (res.config) applyProjectConfig(res.config, true);
+      renderFolderHead();
+      void openProjectAssets(state.project, true);
+      if (state.project) void refreshEmbedTags(state.project);
+    } else if (kind === 'collections') {
+      if (Array.isArray(res.collections)) state.collections = normalizeCollectionList(res.collections);
+      state.collectionsLoaded = true;
+      if (state.activeCollectionId && !state.collections.some((c) => c.id === state.activeCollectionId)) {
+        state.activeCollectionId = null;
+        clearRuleCollectionState();
+        state.page = 0;
+      }
+      renderCollections();
+      renderMasonry();
+    } else if (kind === 'relay-tools') {
+      if (Array.isArray(res.tools)) state.relayTools = sanitizeRelayTools(res.tools);
+      updateRelayToolsListDom();
+    } else if (kind === 'tag-defs') {
+      if (res.defs) applyTagDefs(res.defs);
+      if (isTagDefsModalOpen()) renderTagDefsList();
+      await refreshEmbedTags(state.project);
+      await maybeRetagAfterDefChange('已回滚标签定义，正在重新打标…', '已回滚标签定义，索引后生效');
+    }
+    toast(res.message || '已回滚到备份版本');
+    if (state.showProjectSettings && state.settingsTab === 'safety') void loadSafetyData();
+  } catch {
+    toast('回滚失败');
   }
 }
 
@@ -4233,6 +4508,58 @@ function updateSelectionStatus(visible: MediaFile[]): void {
   // 接力按钮：没有当前可见的有效选中项时禁用
   const relayBtn = document.getElementById('relayBtn') as HTMLButtonElement | null;
   if (relayBtn) relayBtn.disabled = n === 0;
+  scheduleViewStateSync(visible);
+}
+
+let viewSyncTimer: number | undefined;
+let pendingViewVisible: MediaFile[] | null = null;
+
+/** 把当前界面视图（项目/文件夹/搜索/筛选/收藏集/可见项前 40 条）防抖同步给主进程，供 MCP get_view 读取。 */
+function scheduleViewStateSync(visible: MediaFile[]): void {
+  pendingViewVisible = visible;
+  if (viewSyncTimer !== undefined) return;
+  viewSyncTimer = window.setTimeout(() => {
+    viewSyncTimer = undefined;
+    const list = pendingViewVisible;
+    pendingViewVisible = null;
+    if (list) void pushViewState(list);
+  }, 150);
+}
+
+async function pushViewState(list: MediaFile[]): Promise<void> {
+  const fn = getApi()?.setViewState;
+  if (typeof fn !== 'function') return;
+  const cfg = getProjectConfigEntry(state.project);
+  const resource = state.customResources.find((r) => r.id === state.project);
+  const col = state.activeCollectionId ? state.collections.find((c) => c.id === state.activeCollectionId) : undefined;
+  const payload: Record<string, unknown> = {
+    projectId: state.project,
+    projectName: cfg?.shortName || cfg?.name || resource?.name || '',
+    folder: state.project ? currentFolderPath(state.project) : '',
+    search: state.search.trim(),
+    searchMode: state.semanticMode ? 'semantic' : 'keyword',
+    timeFilter: state.timeFilter,
+    tagFilter: state.mediaTagSelected,
+    sortMode: effectiveSortMode(),
+    activeCollection: col ? {
+      id: col.id, name: col.name, kind: col.kind === 'rule' ? 'rule' : 'static',
+      ...(col.rule ? { rule: col.rule } : {}),
+    } : null,
+    visibleCount: list.length,
+    items: list.slice(0, 40).map((f) => ({ name: f.name, path: f.path, kind: f.kind })),
+    semantic: state.semanticMode && state.semantic.status !== 'idle'
+      ? {
+          status: state.semantic.status,
+          query: state.semantic.query || state.search.trim(),
+          ...(state.semantic.skipped ? { skipped: state.semantic.skipped } : {}),
+        }
+      : null,
+  };
+  try {
+    await fn(payload);
+  } catch {
+    /* 视图同步失败不影响界面功能 */
+  }
 }
 
 function updateSelectionUI(): void {
@@ -5134,6 +5461,100 @@ function isEmbedHealthModalOpen(): boolean {
   return !!modal && !modal.hidden;
 }
 
+function renderIndexTrustModal(): void {
+  const sum = document.getElementById('indexTrustSummary');
+  const list = document.getElementById('indexTrustList');
+  if (!sum || !list) return;
+  if (state.indexTrustLoading && !state.indexTrust) {
+    sum.textContent = '正在统计各项目索引…';
+    list.innerHTML = '';
+    return;
+  }
+  const data = state.indexTrust;
+  if (!data) {
+    sum.textContent = '尚未统计';
+    list.innerHTML = '';
+    return;
+  }
+  if (data.ok === false) {
+    sum.textContent = data.message || '索引可信度统计失败';
+    list.innerHTML = '';
+    return;
+  }
+  const projects = Array.isArray(data.projects) ? data.projects : [];
+  const totalVectors = projects.reduce((a, p) => a + p.vectors, 0);
+  const valid = projects.reduce((a, p) => a + p.validVectors, 0);
+  const stale = projects.reduce((a, p) => a + p.staleVectors, 0);
+  const missing = projects.reduce((a, p) => a + p.missingVectors, 0);
+  const needsAttention = (p: ProjectIndexTrust): boolean => !p.hasIndex || p.indexMode === 'text' || p.staleVectors > 0 || p.missingVectors > 0 || p.invalidVectorLines > 0 || p.tagCoverage < 100;
+  const attention = projects.filter(needsAttention).length;
+  sum.textContent = projects.length === 0
+    ? '还没有配置了资源目录的项目'
+    : `共 ${projects.length} 个项目 · 有效向量 ${valid}/${totalVectors} · 过期 ${stale} · 缺失 ${missing}${attention > 0 ? ` · ${attention} 个项目需关注` : ' · 全部可信'}`;
+  if (projects.length === 0) {
+    list.innerHTML = '<div class="wf-empty">配置项目资源目录并建立索引后，这里会显示每个项目的索引可信度。</div>';
+    return;
+  }
+  list.innerHTML = projects.map((p) => {
+    const attentionRow = needsAttention(p);
+    const modeClass = p.indexMode === 'multimodal' ? 'is-ok' : p.indexMode === 'text' ? 'is-warn' : 'is-off';
+    return `<div class="trust-row${attentionRow ? ' has-issues' : ''}" role="listitem" data-trust-project="${esc(p.projectId)}" data-trust-mode="${esc(p.indexMode)}" data-trust-stale="${p.staleVectors}" data-trust-missing="${p.missingVectors}" data-trust-tag-coverage="${p.tagCoverage}">
+      <div class="trust-head"><b>${esc(p.projectName)}</b>${p.hidden ? '<span class="trust-warn">已隐藏</span>' : ''}<span class="trust-mode ${modeClass}">${esc(p.indexModeLabel)}</span>${p.hasIndex ? '' : '<span class="trust-warn">尚未建立索引</span>'}</div>
+      <div class="trust-metrics">
+        <span>有效向量 <b>${p.validVectors}/${p.vectors}</b></span>
+        <span class="${p.staleVectors > 0 ? 'is-warn' : ''}">过期 <b>${p.staleVectors}</b></span>
+        <span class="${p.missingVectors > 0 ? 'is-warn' : ''}">缺失 <b>${p.missingVectors}</b></span>
+        <span>媒体文件 <b>${p.totalFiles}</b></span>
+        <span class="${p.taggedFiles < p.totalFiles ? 'is-warn' : ''}">标签覆盖 <b>${p.tagCoverage}%</b>（${p.taggedFiles}/${p.totalFiles}）</span>
+        <span class="${p.vectorCoverage < 100 ? 'is-warn' : ''}">向量覆盖 <b>${p.vectorCoverage}%</b></span>
+      </div>
+      <div class="trust-foot">最后更新：${p.lastIndexedAt ? esc(formatSafetyTime(p.lastIndexedAt)) : '—'}${p.indexMode === 'text' ? ' · 文本降级向量语义质量较低，建议全模态重建索引' : ''}${p.staleVectors > 0 || p.missingVectors > 0 ? ' · 存在过期/缺失向量，建议立即增量更新或重新索引' : ''}${p.invalidVectorLines > 0 ? ` · ${p.invalidVectorLines} 条无效向量行` : ''}${p.scannedTruncated ? ' · 文件数达到扫描上限，覆盖率可能不完整' : ''}</div>
+    </div>`;
+  }).join('');
+}
+
+async function runIndexTrustCheck(): Promise<void> {
+  if (state.indexTrustLoading) return;
+  const fn = getApi()?.embedIndexTrust;
+  if (typeof fn !== 'function') {
+    state.indexTrust = { ok: false, message: '当前版本不支持索引可信度统计', projects: [] };
+    renderIndexTrustModal();
+    return;
+  }
+  state.indexTrustLoading = true;
+  renderIndexTrustModal();
+  try {
+    const res = await fn();
+    if (res && Array.isArray(res.projects)) state.indexTrust = res;
+    else state.indexTrust = { ok: false, message: (res && res.message) || '索引可信度统计失败', projects: [] };
+  } catch {
+    state.indexTrust = { ok: false, message: '索引可信度统计失败', projects: [] };
+  }
+  state.indexTrustLoading = false;
+  renderIndexTrustModal();
+}
+
+function openIndexTrustModal(): void {
+  const modal = document.getElementById('indexTrustModal');
+  if (!modal) return;
+  closeRelayMenu();
+  state.indexTrust = null;
+  state.indexTrustLoading = false;
+  renderIndexTrustModal();
+  modal.hidden = false;
+  void runIndexTrustCheck();
+}
+
+function closeIndexTrustModal(): void {
+  const modal = document.getElementById('indexTrustModal');
+  const wasOpen = !!modal && !modal.hidden;
+  if (modal) modal.hidden = true;
+  if (wasOpen) {
+    const btn = document.getElementById('indexTrustBtn');
+    if (btn) (btn as HTMLElement).focus();
+  }
+}
+
 function closeEmbedHealthModal(): void {
   const modal = document.getElementById('embedHealthModal');
   if (!modal || modal.hidden) return;
@@ -5305,6 +5726,38 @@ function handleClick(e: MouseEvent): void {
     window.clearTimeout(toastTimer);
     document.getElementById('toastFixed')?.classList.remove('show');
     if (fn) fn();
+    return;
+  }
+  const safetyUndoBtn = target.closest<HTMLElement>('[data-safety-undo]');
+  if (safetyUndoBtn) {
+    e.preventDefault();
+    const id = safetyUndoBtn.dataset.safetyUndo || '';
+    if (id) void undoTrash(id);
+    return;
+  }
+  const safetyPurgeBtn = target.closest<HTMLElement>('[data-safety-purge]');
+  if (safetyPurgeBtn) {
+    e.preventDefault();
+    const id = safetyPurgeBtn.dataset.safetyPurge || '';
+    if (id) void purgeTrashEntry(id);
+    return;
+  }
+  if (target.closest('#safetyClearTrashBtn')) {
+    e.preventDefault();
+    void clearSafetyTrash();
+    return;
+  }
+  if (target.closest('#safetyRefreshBtn')) {
+    e.preventDefault();
+    void loadSafetyData();
+    return;
+  }
+  const safetyRestoreBtn = target.closest<HTMLElement>('[data-safety-restore-kind]');
+  if (safetyRestoreBtn) {
+    e.preventDefault();
+    const kind = safetyRestoreBtn.dataset.safetyRestoreKind || '';
+    const name = safetyRestoreBtn.dataset.safetyRestoreName || '';
+    if (kind && name) void restoreBackupVersion(kind, name);
     return;
   }
 
@@ -5506,6 +5959,35 @@ function handleClick(e: MouseEvent): void {
   }
 
   /* ---- 首次使用向导 · 环境体检 ---- */
+  if (target.closest('#indexTrustBtn')) {
+    openIndexTrustModal();
+    return;
+  }
+  if (target.closest('#indexTrustClose') || target.closest('#indexTrustDone')) {
+    closeIndexTrustModal();
+    return;
+  }
+  if (target.id === 'indexTrustModal') {
+    closeIndexTrustModal();
+    return;
+  }
+  if (target.closest('#indexTrustRefresh')) {
+    void runIndexTrustCheck();
+    return;
+  }
+  if (target.closest('#semanticUpdateBtn')) {
+    e.preventDefault();
+    if ((state.embedWatch?.pending || 0) > 0 && !state.embedWatchBusy) {
+      void updateEmbedIndexNow();
+    } else {
+      toast('正在检查索引变化…');
+      void refreshEmbedWatchStatus().then(() => {
+        if ((state.embedWatch?.pending || 0) > 0) void updateEmbedIndexNow();
+        else toast('索引已是最新，没有待更新项');
+      });
+    }
+    return;
+  }
   if (target.closest('#embedHealthBtn')) {
     openEmbedHealthModal();
     return;
@@ -5682,7 +6164,8 @@ function handleClick(e: MouseEvent): void {
   } else if (action === 'add-custom-resource') {
     openCustomResModal();
   } else if (action === 'settings-tab') {
-    const tab: 'projects' | 'mcp-cli' = actionEl.dataset.tab === 'mcp-cli' ? 'mcp-cli' : 'projects';
+    const rawTab = actionEl.dataset.tab;
+    const tab: 'projects' | 'mcp-cli' | 'safety' = rawTab === 'mcp-cli' ? 'mcp-cli' : rawTab === 'safety' ? 'safety' : 'projects';
     if (state.settingsTab !== tab) {
       state.settingsTab = tab;
       renderCol2(false);
@@ -5692,6 +6175,8 @@ function handleClick(e: MouseEvent): void {
       const view = state.agentConfig;
       if (!view) void loadAgentConfig();
       else if (view.config.tagSearchEnabled) void searchAgentTagPreview();
+    } else if (tab === 'safety') {
+      void loadSafetyData();
     }
   } else if (action === 'agent-toggle') {
     const field = actionEl.dataset.field;
@@ -6022,7 +6507,10 @@ function handleKeydown(e: KeyboardEvent): void {
   const settingsTabButton = keyTarget?.closest<HTMLElement>('.settings-tabs [role="tab"]');
   if (settingsTabButton && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
     e.preventDefault();
-    const next: 'projects' | 'mcp-cli' = settingsTabButton.dataset.tab === 'projects' ? 'mcp-cli' : 'projects';
+    const order: Array<'projects' | 'mcp-cli' | 'safety'> = ['projects', 'mcp-cli', 'safety'];
+    const curRaw = settingsTabButton.dataset.tab;
+    const curIdx = Math.max(0, order.indexOf((curRaw === 'mcp-cli' || curRaw === 'safety' ? curRaw : 'projects') as 'projects' | 'mcp-cli' | 'safety'));
+    const next = order[(curIdx + (e.key === 'ArrowRight' ? 1 : order.length - 1)) % order.length];
     state.settingsTab = next;
     renderCol2(false);
     document.querySelector<HTMLButtonElement>(`.settings-tabs [data-tab="${next}"]`)?.focus();
@@ -6030,6 +6518,8 @@ function handleKeydown(e: KeyboardEvent): void {
       const view = state.agentConfig;
       if (!view) void loadAgentConfig();
       else if (view.config.tagSearchEnabled) void searchAgentTagPreview();
+    } else if (next === 'safety') {
+      void loadSafetyData();
     }
     return;
   }
@@ -6051,6 +6541,7 @@ function handleKeydown(e: KeyboardEvent): void {
     closeCollectionModal();
     closeRuleCollectionModal();
     closeEmbedHealthModal();
+    closeIndexTrustModal();
     return;
   }
   if (!isEditableElement(keyTarget) && !hasOpenModal() && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -6247,9 +6738,9 @@ function init(): void {
   /* ---- 第三栏上下分隔条拖动（默认 65/35） ---- */
   const splitter = document.getElementById('filtersSplitter');
   const filtersBody = document.getElementById('filtersBody');
-  const filtersTop = document.getElementById('filtersTop');
-  const filtersBottom = document.getElementById('filtersBottom');
-  if (splitter && filtersBody && filtersTop && filtersBottom) {
+  const filtersTopPanel = document.getElementById('filtersTopPanel');
+  const filtersBottomPanel = document.getElementById('filtersBottomPanel');
+  if (splitter && filtersBody && filtersTopPanel && filtersBottomPanel) {
     let dragging = false;
     const onMove = (ev: MouseEvent): void => {
       if (!dragging) return;
@@ -6257,8 +6748,8 @@ function init(): void {
       const splitH = splitter.getBoundingClientRect().height || 6;
       const usable = Math.max(1, rect.height - splitH);
       const ratio = Math.min(0.8, Math.max(0.2, (ev.clientY - rect.top) / usable));
-      filtersTop.style.flexGrow = String(ratio);
-      filtersBottom.style.flexGrow = String(1 - ratio);
+      filtersTopPanel.style.flexGrow = String(ratio);
+      filtersBottomPanel.style.flexGrow = String(1 - ratio);
     };
     const onUp = (): void => {
       dragging = false;

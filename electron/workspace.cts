@@ -546,7 +546,7 @@ function normalizeTagKey(label: string): string {
 }
 
 /** 深度优先遍历资源根下的媒体文件（跳过隐藏项、符号链接与无关文件），返回 POSIX 风格相对路径。 */
-async function collectMediaRelPaths(root: string): Promise<{ files: string[]; truncated: boolean }> {
+export async function collectMediaRelPaths(root: string): Promise<{ files: string[]; truncated: boolean }> {
   const files: string[] = [];
   let truncated = false;
   const walk = async (dir: string, relBase: string): Promise<void> => {

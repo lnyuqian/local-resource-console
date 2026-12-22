@@ -55,6 +55,7 @@ node agent/lrc-agent.mjs mcp
 | `find_resources` | 按标签和/或文件名关键词查找真实资源 | `project?`、`tags?`、`query?`、`match?`、`kind?`、`limit?`、`offset?` |
 | `search_semantic` | 自然语言语义搜索（EmbeddingGemma 2 查询向量 × 媒体向量余弦相似度） | `query`、`project?`、`kind?`、`limit?`、`offset?` |
 | `get_selection` | 读取用户在界面中当前选中的文件（只读） | 无参数 |
+| `get_view` | 读取用户界面此刻的视图上下文（只读、仅内存）：项目/文件夹、搜索词与模式、时间/标签筛选、排序、激活收藏集或规则、可见项数量与前 40 条路径 | 无参数 |
 | `list_collections` | 列出命名收藏集（id、名称、`kind`、数量、时间）；`static` 带保存条目数，`rule` 带规则且 `count` 为 `null`（实时求值需调用 `get_collection`） | 无参数 |
 | `get_collection` | 读取收藏集的真实资源：静态快照逐条校验仍存在且在资源根内；智能收藏集按规则实时扫描求值 | `collection`（id 或名称） |
 
@@ -68,10 +69,11 @@ node agent/lrc-agent.mjs mcp
 - 资源结果包含 `projectId`、`projectName`、`name`、`relativePath`、`path`、`fileUrl`、`kind`、`size`、`mtime`、`tags` 等字段。`path` 指向已确认存在且位于项目资源根内的文件，可直接交给文件读取工具。
 - 标签查询匹配的是标签名与文件名/相对路径，不会重新运行嵌入模型，也不是自然语言向量检索。
 - `search_semantic` 才做真正的向量检索：用常驻的 Python 语义查询服务（`tools/semantic_query.py`）把 `query` 编码为 768 维向量（检索前缀 `task: search result | query: `），再与各项目 `embed/index/<项目id>/vectors.jsonl` 中的媒体向量做余弦相似度。**需要项目已生成向量索引**（先在应用里启动嵌入索引/重新索引）；没有索引时返回明确错误。首次查询会加载本地文本模型（本机约 25–45 秒，取决于资源占用），之后单次约 0.1–1 秒；应用退出会回收该子进程。
-- `search_semantic` 的结果 `score` 是相对排序参考（跨模态分数未校准）；可用 `kind` 限定类型；返回 `name / relativePath / path / fileUrl / url / kind / size / mtime / tags / score`，只包含文件仍存在、位于资源根内且大小/mtime 与索引签名一致的条目（过期条目会被跳过，重新索引后恢复）。结果可跨项目子目录。
+- `search_semantic` 的结果 `score` 是相对排序参考（跨模态绝对分数未校准）；可用 `kind` 限定类型；返回 `name / relativePath / path / fileUrl / url / kind / size / mtime / tags / score / scorePercentile / scoreKindCount`，只包含文件仍存在、位于资源根内且大小/mtime 与索引签名一致的条目（过期条目会被跳过，重新索引后恢复）。结果可跨项目子目录。响应新增：`skipped: {stale, missing, kindFiltered}`（本次候选扫描中因过期/缺失/类型过滤而跳过的向量数）、`scoreByKind`（各媒体类型候选的 `{count,min,median,max}` 余弦分布）、`scorePercentile`（同类型内按本次候选集升序排名的百分位 0–100，仅作类型内相对比较，不是置信度）、`scoreKindCount`；`searchedProjects[]` 也带每项目 `stale/missing` 计数。
+- `get_view` 返回渲染层约 150ms 防抖推送的界面快照（仅主进程内存，应用重启或未打开界面清空）：`{ok, available, projectId, projectName, folder, search, searchMode, timeFilter, tagFilter, sortMode, activeCollection, visibleCount, items[], semantic, updatedAt, project}`。`folder` 为项目内相对文件夹路径（空串=根目录）；`activeCollection` 为 `{id,name,kind,rule?}` 或 `null`；`items` 只列当前筛选/搜索结果的前 40 条 `{name,path,kind}`；`semantic` 在语义模式含 `{status,query,skipped?}`。后台 `--agent-service` 或界面尚未同步时返回 `available:false`、空数组与说明 `note`，不报错。
 - `get_selection` 返回 `{projectId, project, selectedCount, count, missing, updatedAt, items[]}`；`items` 与 `find_resources` 的资源对象一致。`get_collection` 对静态收藏集返回 `{collection: {..., kind: "static", storedCount}, count, missing, items[]}`（`count` 为仍可用的条目数，`missing` 为已删除/移走的数量）。
 - **智能收藏集**（界面第三栏「＋ 新建规则」创建）：规则结构 `{projectId, keywords, tags[], tagMatch: "all"|"any", kind, sinceDays}`。`projectId` 为空表示所有未隐藏项目；`keywords` 为空格分隔的多个词（全部命中，匹配相对路径与标签文本）；`tags` 可省略 `#`；`kind` 为 `image/video/audio/design/model/file/other` 或空；`sinceDays` 为 `0`（不限）或 `1/3/7/30`（最近 N×24 小时）。条件之间为 AND。`get_collection` 每次调用都实时扫描文件系统求值（不保存文件清单），返回 `{collection: {..., kind: "rule", rule, evaluatedAt}, count, missingProjects, scanned, truncated, items[]}`；`items` 为最新在前，包含 `projectId/projectName/name/relativePath/path/fileUrl/url/kind/size/mtime/tags`。标签来自已有嵌入索引（`tags.json`）；未索引文件只按路径关键词/类型/时间匹配。扫描上限 50000 个媒体文件，达到上限时 `truncated: true`。
-- 以上四个工具与 `search_tags`、`find_resources` 一样受「资源检索与工作集」开关（`tagSearchEnabled`）控制；被 `get_selection`/`list_collections`/`get_collection` 暴露的绝对路径同样属于本机路径，仅向可信客户端开放。语义查询文本模型与索引 worker 互斥加载：索引运行/暂停期间调用 `search_semantic` 会返回「索引任务正在运行，为避免内存不足已暂缓语义查询…」；启动索引前会停止语义模型；语义模型空闲超时（默认 120 秒，`LRC_SEMANTIC_IDLE_MS`）会自动卸载，下次查询重新加载。
+- 以上工具与 `search_tags`、`find_resources` 一样受「资源检索与工作集」开关（`tagSearchEnabled`）控制；被 `get_selection`/`get_view`/`list_collections`/`get_collection` 暴露的绝对路径同样属于本机路径，仅向可信客户端开放。语义查询文本模型与索引 worker 互斥加载：索引运行/暂停期间调用 `search_semantic` 会返回「索引任务正在运行，为避免内存不足已暂缓语义查询…」；启动索引前会停止语义模型；语义模型空闲超时（默认 120 秒，`LRC_SEMANTIC_IDLE_MS`）会自动卸载，下次查询重新加载。
 
 ## CLI 使用
 
@@ -91,6 +93,7 @@ node agent/lrc-agent.mjs semantic "像机械键盘敲击的短音效" --project 
 node agent/lrc-agent.mjs selection --json
 node agent/lrc-agent.mjs collections --json
 node agent/lrc-agent.mjs collection "夜景备选" --json
+node agent/lrc-agent.mjs view --json
 node agent/lrc-agent.mjs health --json
 ```
 
@@ -99,7 +102,7 @@ node agent/lrc-agent.mjs health --json
 - `tags` 支持位置参数关键词，或 `--project`、`--limit`、`--json`。
 - `search` 支持重复 `--tag`、`--project`、`--query` 或位置参数文本、`--any`、`--kind`、`--limit`、`--offset`、`--json`。
 - `semantic <自然语言描述>` 支持 `--project`、`--kind`、`--limit`、`--offset`、`--json`；首次调用可能等语义模型加载。
-- `selection` 读取界面当前选中；`collections` 列出收藏集；`collection <id或名称>` 读取收藏集里的资源。三者均支持 `--json`。
+- `selection` 读取界面当前选中；`view` 读取当前界面视图上下文（与 MCP `get_view` 同源）；`collections` 列出收藏集；`collection <id或名称>` 读取收藏集里的资源。均支持 `--json`。
 - 各数据命令加 `--json` 可输出机器可读结果。MCP 与 CLI 共用同一个本地桥，不各写一套启停或检索逻辑。
 
 在安装版中，面板的「复制 CLI 命令」会给出当前实际可用的 Node 与脚本路径。如果脚本不在仓库目录，请把上面示例中的 `agent/lrc-agent.mjs` 换成该脚本的实际路径。

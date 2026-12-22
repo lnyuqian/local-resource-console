@@ -25,13 +25,19 @@ interface TrashStore {
   entries: TrashEntry[];
 }
 
-const MAX_BACKUPS_PER_KIND = 20;
 const MAX_TRASH_ENTRIES = 50;
 const TRASH_VERSION = 1;
 const TRASH_KINDS: TrashKind[] = ['project', 'collection', 'relay-tool', 'tag-def'];
 
 export function backupsDir(): string {
   return path.join(app.getPath('userData'), 'backups');
+}
+
+/** 每类保留的最新备份份数；可用环境变量 LRC_BACKUP_KEEP_PER_KIND 覆盖（1–200，默认 20）。 */
+function maxBackupsPerKind(): number {
+  const raw = Number(process.env.LRC_BACKUP_KEEP_PER_KIND);
+  if (Number.isFinite(raw) && raw >= 1) return Math.min(200, Math.floor(raw));
+  return 20;
 }
 
 export function trashDir(): string {
@@ -76,7 +82,8 @@ export function backupBeforeWrite(filePath: string, kind: string): string | null
     const dest = path.join(dir, `${stamp}-${crypto.randomBytes(3).toString('hex')}${suffix}`);
     fs.writeFileSync(dest, content);
     const after = fs.readdirSync(dir).filter((name) => name.endsWith(suffix)).sort();
-    while (after.length > MAX_BACKUPS_PER_KIND) {
+    const limit = maxBackupsPerKind();
+    while (after.length > limit) {
       const old = after.shift();
       if (!old) break;
       try { fs.unlinkSync(path.join(dir, old)); } catch { /* ignore */ }
@@ -157,5 +164,78 @@ export function removeTrashEntry(id: string): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+export interface BackupVersion {
+  kind: string;
+  name: string;
+  size: number;
+  mtimeMs: number;
+  createdAt: string;
+}
+
+/** 列出所有关键配置的历史备份（按时间倒序）。只读，不创建目录。 */
+export function listBackupVersions(): BackupVersion[] {
+  const out: BackupVersion[] = [];
+  let kinds: fs.Dirent[] = [];
+  try {
+    kinds = fs.readdirSync(backupsDir(), { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const kindDir of kinds) {
+    if (!kindDir.isDirectory() || kindDir.isSymbolicLink()) continue;
+    const dir = path.join(backupsDir(), kindDir.name);
+    let files: fs.Dirent[] = [];
+    try { files = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const file of files) {
+      if (!file.isFile() || file.isSymbolicLink() || file.name.startsWith('.')) continue;
+      try {
+        const st = fs.statSync(path.join(dir, file.name));
+        out.push({
+          kind: kindDir.name,
+          name: file.name,
+          size: st.size,
+          mtimeMs: st.mtimeMs,
+          createdAt: new Date(st.mtimeMs).toISOString(),
+        });
+      } catch { /* 文件在扫描时被清理 */ }
+    }
+  }
+  out.sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name));
+  return out;
+}
+
+/**
+ * 解析某个备份文件的绝对路径；只接受 backups/<kind>/<单层文件名> 且确实存在，
+ * 防止 IPC 传入路径穿越或任意文件读取。
+ */
+export function resolveBackupFile(kind: unknown, name: unknown): string | null {
+  if (typeof kind !== 'string' || typeof name !== 'string') return null;
+  const k = kind.trim();
+  const n = name.trim();
+  if (!k || !n || /[\\/]/.test(k) || /[\\/]/.test(n) || n === '.' || n === '..' || n.includes('\0')) return null;
+  const dir = path.resolve(backupsDir(), k);
+  const abs = path.resolve(dir, n);
+  const rel = path.relative(dir, abs);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  try {
+    const st = fs.statSync(abs);
+    if (!st.isFile()) return null;
+    return abs;
+  } catch {
+    return null;
+  }
+}
+
+/** 读取一份备份的原始文本（供恢复前校验与回写）。 */
+export function readBackupText(kind: unknown, name: unknown): string | null {
+  const abs = resolveBackupFile(kind, name);
+  if (!abs) return null;
+  try {
+    return fs.readFileSync(abs, 'utf8');
+  } catch {
+    return null;
   }
 }

@@ -20,16 +20,18 @@ import {
 } from './assets.cjs';
 import { probeProject, supervisorAction } from './supervisor.cjs';
 import { rescanWorkflows } from './workflows.cjs';
-import { embedPause, embedRetag, embedStart, embedStatus, embedTags, ensureTagDefs, getEmbedSettings, isEmbedWorkerActive, restoreTagDefFromTrash, saveEmbedSettings, tagDeleteDef, tagSaveDef } from './embed.cjs';
+import { embedPause, embedRetag, embedStart, embedStatus, embedTags, ensureTagDefs, getEmbedSettings, isEmbedWorkerActive, normalizeTagDefs, restoreTagDefFromTrash, saveEmbedSettings, tagDefsFile, tagDeleteDef, tagSaveDef } from './embed.cjs';
 import { getIndexWatchState, startIndexWatch, stopIndexWatch } from './index-watch.cjs';
 import { runEmbedHealthCheck } from './embed-health.cjs';
 import { startFileDrag } from './drag.cjs';
 import { agentSearchSemantic, agentSearchTags, buildAgentConfigView, saveAgentConfigPatch, startAgentBridge, stopAgentBridge } from './agent.cjs';
-import { createCollectionFromSelection, createRuleCollection, deleteCollection, evaluateRuleCollection, listCollectionSummaries, readCollectionsFile, restoreCollectionFromTrash, setWorkspaceSelection } from './workspace.cjs';
-import { getRelayConfigView, openPathsDefault, openPathsWithTool, restoreRelayToolFromTrash, revealPaths, saveRelayTools } from './relay.cjs';
+import { collectionsFilePath, createCollectionFromSelection, createRuleCollection, deleteCollection, evaluateRuleCollection, listCollectionSummaries, readCollectionsFile, restoreCollectionFromTrash, setWorkspaceSelection } from './workspace.cjs';
+import { getRelayConfigView, openPathsDefault, openPathsWithTool, relayToolsFile, restoreRelayToolFromTrash, revealPaths, saveRelayTools } from './relay.cjs';
 import { semanticWorkerStatus, stopSemanticWorker } from './semantic.cjs';
-import { restoreProjectFromTrash } from './project-config.cjs';
-import { getTrashEntry, listTrashEntries, removeTrashEntry } from './safety.cjs';
+import { invalidateProjectConfigCache, projectConfigFilePath, restoreProjectFromTrash } from './project-config.cjs';
+import { backupBeforeWrite, getTrashEntry, listBackupVersions, listTrashEntries, readBackupText, removeTrashEntry } from './safety.cjs';
+import { computeIndexTrust } from './index-trust.cjs';
+import { setViewState } from './view-state.cjs';
 
 const APP_NAME = '本机资源管理器';
 const isSmoke = process.argv.includes('--smoke');
@@ -276,6 +278,7 @@ ipcMain.handle('embed:get-settings', () => getEmbedSettings());
 ipcMain.handle('embed:save-settings', (_event, patch: unknown) => saveEmbedSettings((patch && typeof patch === 'object' ? patch : {}) as { modelPath?: unknown; autoIndexEnabled?: unknown }));
 ipcMain.handle('embed:watch-status', () => getIndexWatchState());
 ipcMain.handle('embed:health-check', () => runEmbedHealthCheck());
+ipcMain.handle('embed:index-trust', () => computeIndexTrust());
 ipcMain.handle('embed:runtime-status', () => {
   let indexState = 'idle';
   let indexed = 0;
@@ -345,6 +348,7 @@ ipcMain.handle('semantic:search', async (_event, payload: unknown) => {
 
 /* ---- 共享工作集：选中同步 + 命名收藏集 ---- */
 ipcMain.handle('workspace:set-selection', (_event, payload: unknown) => setWorkspaceSelection(payload));
+ipcMain.handle('view:set-state', (_event, payload: unknown) => setViewState(payload));
 ipcMain.handle('collections:list', () => ({ ok: true, collections: listCollectionSummaries() }));
 ipcMain.handle('collections:create', (_event, name: unknown) => {
   const result = createCollectionFromSelection(name);
@@ -367,6 +371,86 @@ ipcMain.handle('collections:delete', (_event, id: unknown) => {
 
 /* ---- 回收站：最近删除清单与撤销 ---- */
 ipcMain.handle('trash:list', () => ({ ok: true, entries: listTrashEntries() }));
+ipcMain.handle('safety:list', () => ({ ok: true, trash: listTrashEntries(), backups: listBackupVersions() }));
+ipcMain.handle('safety:purge', (_event, id: unknown) => {
+  const entry = getTrashEntry(id);
+  if (!entry) return { ok: false, message: '找不到该回收记录（可能已恢复或已清除）' };
+  const ok = removeTrashEntry(entry.id);
+  return ok
+    ? { ok: true, message: `已永久清除：${entry.label}`, trash: listTrashEntries(), backups: listBackupVersions() }
+    : { ok: false, message: '清除回收记录失败' };
+});
+ipcMain.handle('safety:clear-trash', () => {
+  const entries = listTrashEntries();
+  if (entries.length === 0) return { ok: true, message: '回收站已经是空的', trash: [], backups: listBackupVersions() };
+  let failed = 0;
+  for (const e of entries) { if (!removeTrashEntry(e.id)) failed += 1; }
+  return failed === 0
+    ? { ok: true, message: `已清空回收站（${entries.length} 条）`, trash: listTrashEntries(), backups: listBackupVersions() }
+    : { ok: false, message: `有 ${failed} 条回收记录清除失败`, trash: listTrashEntries(), backups: listBackupVersions() };
+});
+
+/** 备份回滚：先校验内容，再把当前文件自动备份一份，最后原子回写并刷新对应内存状态。 */
+ipcMain.handle('safety:restore-backup', (_event, payload: unknown) => {
+  const p = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload as Record<string, unknown> : {};
+  const kind = typeof p.kind === 'string' ? p.kind.trim() : '';
+  const name = typeof p.name === 'string' ? p.name.trim() : '';
+  const text = readBackupText(kind, name);
+  if (text === null) return { ok: false, message: '找不到该备份文件' };
+  let parsed: unknown;
+  try { parsed = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { return { ok: false, message: '备份文件不是合法 JSON，已取消恢复' }; }
+  let target = '';
+  let extra: Record<string, unknown> = {};
+  try {
+    if (kind === 'project-config') {
+      const o = parsed as Record<string, unknown>;
+      if (!o || typeof o !== 'object' || Array.isArray(o) || !Array.isArray(o.custom)) return { ok: false, message: '项目配置备份结构无效，已取消恢复' };
+      target = projectConfigFilePath();
+    } else if (kind === 'collections') {
+      const o = parsed as Record<string, unknown>;
+      if (!o || typeof o !== 'object' || Array.isArray(o) || !Array.isArray(o.collections)) return { ok: false, message: '收藏集备份结构无效，已取消恢复' };
+      target = collectionsFilePath();
+    } else if (kind === 'relay-tools') {
+      const o = parsed as Record<string, unknown>;
+      if (!o || typeof o !== 'object' || Array.isArray(o) || !Array.isArray(o.tools)) return { ok: false, message: '接力工具备份结构无效，已取消恢复' };
+      target = relayToolsFile();
+    } else if (kind === 'tag-defs') {
+      if (!normalizeTagDefs(parsed)) return { ok: false, message: '标签定义备份结构无效，已取消恢复' };
+      target = tagDefsFile();
+    } else {
+      return { ok: false, message: '不支持的备份类型' };
+    }
+  } catch {
+    return { ok: false, message: '备份内容校验失败，已取消恢复' };
+  }
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    backupBeforeWrite(target, kind);
+    const tmp = `${target}.restore.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, text, 'utf8');
+    try {
+      fs.renameSync(tmp, target);
+    } catch {
+      try { fs.copyFileSync(tmp, target); } finally { try { fs.unlinkSync(tmp); } catch { /* ignore */ } }
+    }
+  } catch (err) {
+    return { ok: false, message: `恢复备份失败：${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (kind === 'project-config') {
+    invalidateProjectConfigCache();
+    extra = { config: getProjectConfigView() };
+  } else if (kind === 'collections') {
+    extra = { collections: listCollectionSummaries() };
+  } else if (kind === 'relay-tools') {
+    extra = { tools: getRelayConfigView().tools };
+  } else if (kind === 'tag-defs') {
+    try { extra = { defs: ensureTagDefs() }; } catch { extra = {}; }
+  }
+  const kindLabel: Record<string, string> = {
+    'project-config': '项目配置', collections: '收藏集', 'relay-tools': '接力工具', 'tag-defs': '标签定义',
+  };
+  return { ok: true, kind, message: `已回滚${kindLabel[kind] || kind}到备份版本（当前状态已自动备份）`, backups: listBackupVersions(), ...extra };
+});
 ipcMain.handle('trash:undo', (_event, id: unknown) => {
   const entry = getTrashEntry(id);
   if (!entry) return { ok: false, message: '找不到可撤销的删除记录（可能已撤销或已过期）' };

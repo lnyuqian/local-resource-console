@@ -53,6 +53,15 @@ function configFile(): string {
   return path.join(app.getPath('userData'), 'project-config.json');
 }
 
+/** 供数据安全面板做备份回滚：目标文件路径与内存缓存失效。 */
+export function projectConfigFilePath(): string {
+  return configFile();
+}
+
+export function invalidateProjectConfigCache(): void {
+  storeCache = null;
+}
+
 function hasOwn(obj: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }

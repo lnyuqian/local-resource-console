@@ -8,6 +8,7 @@ import { buildMediaUrl, getProjectConfigView, listCustomResources, mediaKindFrom
 import { probeProject, supervisorAction } from './supervisor.cjs';
 import { evaluateRuleCollection, getWorkspaceSelection, listCollectionSummaries, readCollectionsFile } from './workspace.cjs';
 import { semanticEncodeQuery } from './semantic.cjs';
+import { getViewState } from './view-state.cjs';
 
 /* ============================================================
  * Agent 接入：本地 MCP / CLI 的工具桥与配置
@@ -498,6 +499,43 @@ export function agentFindResources(body: Record<string, unknown>): Record<string
 }
 
 /* ============================================================
+ * 当前界面视图上下文（get_view）：只读，内存快照由渲染层推送
+ * ============================================================ */
+
+export function agentGetView(): Record<string, unknown> {
+  const snap = getViewState();
+  if (!snap) {
+    return {
+      ok: true,
+      available: false,
+      projectId: null,
+      project: null,
+      folder: '',
+      search: '',
+      searchMode: 'keyword',
+      timeFilter: null,
+      tagFilter: null,
+      sortMode: '',
+      activeCollection: null,
+      visibleCount: 0,
+      items: [],
+      semantic: null,
+      note: '当前没有可用的界面视图快照：应用可能以 --agent-service 后台启动、界面尚未加载，或尚未打开任何项目。',
+    };
+  }
+  const project = listAgentProjects(true).find((p) => p.id === snap.projectId);
+  return {
+    ok: true,
+    available: true,
+    ...snap,
+    project: project
+      ? { id: project.id, name: project.name, projectName: project.projectName, resourceDir: project.resourceDir, hidden: project.hidden }
+      : null,
+    note: '当前界面视图快照（只读、仅内存；界面变化后约 150ms 更新）。items 只列当前筛选结果的前 N 条，完整资源请用 get_selection / find_resources / get_collection。语义模式的 skipped 表示本次查询跳过的过期/缺失向量数。',
+  };
+}
+
+/* ============================================================
  * 语义搜索 / 共享工作集（当前选中 + 命名收藏集）
  * ============================================================ */
 
@@ -721,39 +759,44 @@ export async function agentSearchSemantic(body: Record<string, unknown>): Promis
   const candidates: SemanticCandidate[] = [];
   const searched: Array<Record<string, unknown>> = [];
   let totalVectors = 0;
+  const skipped = { stale: 0, missing: 0, kindFiltered: 0 };
   for (const p of projects) {
     if (!p.resourceDir) continue;
     const entry = readSemanticVectors(p);
     const tagIndex = readTagIndex(p);
     let valid = 0;
+    let projectStale = 0;
+    let projectMissing = 0;
     const root = path.resolve(p.resourceDir);
     for (const rec of entry.vectors) {
       totalVectors += 1;
-      if (kindFilter && rec.kind.toLowerCase() !== kindFilter) continue;
+      if (kindFilter && rec.kind.toLowerCase() !== kindFilter) { skipped.kindFiltered += 1; continue; }
       const abs = path.resolve(root, rec.relPath);
       const item = resourceItemForProject(p, abs, tagIndex);
-      if (!item) continue;
+      if (!item) { projectMissing += 1; continue; }
       // 文件被改过/替换：索引向量已过期，不作为语义结果返回（重新索引后恢复）。
-      if (Number.isFinite(rec.size) && rec.size >= 0 && Number(item.size) !== rec.size) continue;
+      if (Number.isFinite(rec.size) && rec.size >= 0 && Number(item.size) !== rec.size) { projectStale += 1; continue; }
       if (Number.isFinite(rec.mtime) && rec.mtime > 0) {
         try {
           const actualSec = fs.statSync(abs).mtimeMs / 1000;
-          if (Math.abs(actualSec - rec.mtime) > 2) continue;
-        } catch { continue; }
+          if (Math.abs(actualSec - rec.mtime) > 2) { projectStale += 1; continue; }
+        } catch { projectMissing += 1; continue; }
       }
       valid += 1;
       candidates.push({ item, vector: rec.vector });
     }
-    searched.push({ id: p.id, name: p.name, vectors: entry.vectors.length, valid, hasIndex: entry.vectors.length > 0 });
+    skipped.stale += projectStale;
+    skipped.missing += projectMissing;
+    searched.push({ id: p.id, name: p.name, vectors: entry.vectors.length, valid, stale: projectStale, missing: projectMissing, hasIndex: entry.vectors.length > 0 });
   }
   if (totalVectors === 0) {
     throw new AgentRequestError(409, 'NO_VECTOR_INDEX', '尚无向量索引：请先在应用中对项目启动嵌入索引（EmbeddingGemma 2）后再做语义搜索');
   }
-  const note = 'score 为查询向量与媒体索引向量的余弦相似度（查询使用检索前缀 task: search result | query:）；分数只作相对排序参考，跨模态阈值未校准；仅返回仍存在、位于资源根内且与索引签名一致的资源。';
+  const note = 'score 为查询向量与媒体索引向量的余弦相似度（查询使用检索前缀 task: search result | query:），跨模态绝对阈值未校准；scorePercentile 为同一媒体类型内、按本次候选集升序排名的百分位（0–100，仅作类型内相对比较，不是置信度）；仅返回仍存在、位于资源根内且与索引签名一致的资源。';
   if (candidates.length === 0) {
     return {
       ok: true, query, results: [], total: 0, returned: 0, offset, hasMore: false,
-      indexed: totalVectors, searchedProjects: searched, note,
+      indexed: totalVectors, skipped, scoreByKind: {}, searchedProjects: searched, note,
     };
   }
   let queryVec: number[];
@@ -768,12 +811,43 @@ export async function agentSearchSemantic(body: Record<string, unknown>): Promis
     return { ...c.item, score: Math.round(dot * 10000) / 10000 };
   });
   scored.sort((a, b) => (Number(b.score) - Number(a.score)) || String(a.name).localeCompare(String(b.name), 'zh-Hans-CN'));
+  const scoresByKind = new Map<string, number[]>();
+  for (const entry of scored) {
+    const kind = String(entry.kind || 'other');
+    const list = scoresByKind.get(kind) ?? [];
+    list.push(Number(entry.score) || 0);
+    scoresByKind.set(kind, list);
+  }
+  for (const list of scoresByKind.values()) list.sort((a, b) => a - b);
+  for (const entry of scored) {
+    const kind = String(entry.kind || 'other');
+    const list = scoresByKind.get(kind) ?? [];
+    const score = Number(entry.score) || 0;
+    let le = 0;
+    while (le < list.length && list[le] <= score) le += 1;
+    entry.scorePercentile = list.length > 1 ? Math.round(((le - 1) / (list.length - 1)) * 100) : 100;
+    entry.scoreKindCount = list.length;
+  }
+  const scoreByKind: Record<string, { count: number; min: number; median: number; max: number }> = {};
+  for (const [kind, list] of scoresByKind) {
+    if (list.length === 0) continue;
+    const mid = Math.floor(list.length / 2);
+    const median = list.length % 2 === 1 ? list[mid] : (list[mid - 1] + list[mid]) / 2;
+    scoreByKind[kind] = {
+      count: list.length,
+      min: Math.round(list[0] * 10000) / 10000,
+      median: Math.round(median * 10000) / 10000,
+      max: Math.round(list[list.length - 1] * 10000) / 10000,
+    };
+  }
   const results = scored.slice(offset, offset + limit);
   return {
     ok: true, query, results, total: scored.length,
     returned: results.length, offset,
     hasMore: offset + results.length < scored.length,
     indexed: totalVectors,
+    skipped,
+    scoreByKind,
     searchedProjects: searched,
     note,
   };
@@ -916,6 +990,11 @@ async function handleBridgeRequest(req: IncomingMessage, res: ServerResponse, in
     sendJson(res, 200, await agentGetCollection(body));
     return;
   }
+  if (url.pathname === '/v1/view' && req.method === 'GET') {
+    if (!config.tagSearchEnabled) throw new AgentRequestError(403, 'TAG_SEARCH_DISABLED', '资源检索与工作集已在应用中关闭');
+    sendJson(res, 200, agentGetView());
+    return;
+  }
   sendJson(res, 404, { ok: false, error: 'NOT_FOUND', message: '未知接口或方法不正确' });
 }
 
@@ -1054,7 +1133,7 @@ export function buildAgentConfigView(): Record<string, unknown> {
     mcpConfig: buildMcpConfigText(),
     cliCommand: buildCliCommand(),
     scriptPath: agentScriptPath(),
-    tools: ['list_projects', 'project_control', 'search_tags', 'find_resources', 'search_semantic', 'get_selection', 'list_collections', 'get_collection'],
+  tools: ['list_projects', 'project_control', 'search_tags', 'find_resources', 'search_semantic', 'get_selection', 'get_view', 'list_collections', 'get_collection'],
     generatedAt: new Date().toISOString(),
   };
 }

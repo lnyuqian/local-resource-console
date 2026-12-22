@@ -253,6 +253,11 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
+    name: 'get_view',
+    description: '读取用户界面此刻的视图上下文（只读、仅内存）：当前项目/文件夹、关键词或语义搜索词、时间/标签筛选、排序、激活的收藏集或规则、筛选后可见项数量与前 N 条资源路径。用于理解「用户现在在看什么范围」。界面未打开时 available=false。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
     name: 'list_collections',
     description: '列出命名收藏集（id、名称、kind、数量、时间）。kind=static 为固定快照；kind=rule 为智能收藏集（按规则实时求值，count 为 null，规则在 rule 字段）。用 get_collection 取其中资源。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -317,6 +322,9 @@ async function callMcpTool(name, args = {}) {
   if (name === 'get_selection') {
     return bridgeRequest('GET', '/v1/selection', undefined, 'mcp', 30000);
   }
+  if (name === 'get_view') {
+    return bridgeRequest('GET', '/v1/view', undefined, 'mcp', 30000);
+  }
   if (name === 'list_collections') {
     return bridgeRequest('GET', '/v1/collections', undefined, 'mcp', 30000);
   }
@@ -341,7 +349,7 @@ async function handleMcpRequest(msg) {
         protocolVersion: ver,
         capabilities: { tools: { listChanged: false } },
         serverInfo: SERVER_INFO,
-        instructions: '本机资源管理器：先 list_projects 获取项目 id/名称；用 project_control 的 status/start/stop 查看或运行项目；用 search_tags 搜索媒体标签，再用 find_resources 取真实绝对路径；用 search_semantic 按自然语言语义找资源；用 get_selection 读取用户在界面当前选中的文件，用 list_collections / get_collection 读取命名收藏集。当本机资源管理器未启动时，首次调用会自动启动后台服务。',
+        instructions: '本机资源管理器：先 list_projects 获取项目 id/名称；用 project_control 的 status/start/stop 查看或运行项目；用 search_tags 搜索媒体标签，再用 find_resources 取真实绝对路径；用 search_semantic 按自然语言语义找资源；用 get_selection 读取用户在界面当前选中的文件，用 get_view 读取用户此刻的视图上下文（项目/文件夹/搜索/筛选/收藏集/可见项前 N 条），用 list_collections / get_collection 读取智能或静态收藏集。当本机资源管理器未启动时，首次调用会自动启动后台服务。',
       },
     };
   }
@@ -481,6 +489,19 @@ function printHumanCollections(result) {
   if (!result.total) console.log('（还没有收藏集：在应用里勾选资源后点「存为收藏集」）');
 }
 
+function printHumanView(v) {
+  if (!v || !v.available) {
+    console.log(v?.note || '当前没有可用的界面视图（应用界面未打开或尚未同步）');
+    return;
+  }
+  const col = v.activeCollection ? ` · 收藏集「${v.activeCollection.name}」${v.activeCollection.kind === 'rule' ? '（规则）' : ''}` : '';
+  console.log(`当前视图 · 项目 ${v.projectName || v.projectId}${v.folder ? ' / ' + v.folder : ' / 根目录'}${col}`);
+  console.log(`搜索：${v.search ? `[${v.searchMode === 'semantic' ? '语义' : '关键词'}] ${v.search}` : '（无）'} · 时间筛选：${v.timeFilter || '不限'} · 标签筛选：${v.tagFilter || '无'} · 排序：${v.sortMode}`);
+  console.log(`可见项 ${v.visibleCount} 条${v.items?.length ? ` · 下列前 ${v.items.length} 条` : ''}`);
+  (v.items || []).forEach((it, i) => console.log(`${i + 1}. ${it.name}${it.kind ? ` (${it.kind})` : ''} · ${it.path}`));
+  if (v.semantic && v.semantic.skipped) console.log(`语义查询跳过：过期 ${v.semantic.skipped.stale} · 缺失 ${v.semantic.skipped.missing}`);
+}
+
 const HELP = `本机资源管理器 · Agent CLI（与 MCP 共用同一工具桥）
 
 用法：
@@ -500,6 +521,7 @@ const HELP = `本机资源管理器 · Agent CLI（与 MCP 共用同一工具桥
            [--limit N] [--offset N] [--json]
                                                  语义搜索（按向量相似度排序；需已生成索引）
   selection [--json]                            查看当前界面选中的资源（共享工作集）
+  view [--json]                                 查看当前界面视图上下文（项目/文件夹/搜索/筛选/收藏集/可见项前 N 条）
   collections [--json]                          列出收藏集（静态快照 + 规则收藏集）
   collection <收藏集id或名称> [--json]          取收藏集里的资源（规则收藏集实时求值）
   mcp                                           以 stdio JSON-RPC 提供 MCP 工具（给 DSH 连接）
@@ -509,7 +531,7 @@ const HELP = `本机资源管理器 · Agent CLI（与 MCP 共用同一工具桥
 项目可传 id、简称或项目名。省略 --project 的标签搜索覆盖所有未隐藏项目。
 项目列表只含用户在应用「项目设置」里添加的项目；启停只使用已保存的启动脚本与路径，
 不接受从命令行或 MCP 临时指定脚本、端口或模型。
-MCP 工具：list_projects · project_control · search_tags · find_resources · search_semantic · get_selection · list_collections · get_collection。
+MCP 工具：list_projects · project_control · search_tags · find_resources · search_semantic · get_selection · get_view · list_collections · get_collection。
 若应用未启动，首次调用会尝试自动启动其后台服务（--agent-service）。
 `;
 
@@ -594,6 +616,12 @@ async function runCli(argv) {
       const where = result.project ? `${result.project.name}${result.project.projectName ? ` · ${result.project.projectName}` : ''}` : '（无项目）';
       printHumanResourceItems(result, `当前选中（共享工作集）· 项目 ${where} · ${result.count}/${result.selectedCount} 个可用${result.missing ? ` · ${result.missing} 个已失效` : ''}${result.note ? ` · ${result.note}` : ''}`);
     }
+    return;
+  }
+  if (command === 'view') {
+    const result = await bridgeRequest('GET', '/v1/view', undefined, 'cli', 30000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else printHumanView(result);
     return;
   }
   if (command === 'collections') {

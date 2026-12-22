@@ -95,7 +95,8 @@
   .switch.on i { transform: translateX(11px); background: var(--ph-on-accent); }
 
   /* ===== 停靠面板通用 ===== */
-  .dock { background: var(--ph-panel); box-shadow: inset 1px 0 0 var(--ph-seam); display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+  /* 2026-12-22: 左分隔线改为容器边框，子元素（页签条）不再盖住它 */
+  .dock { background: var(--ph-panel); border-left: 1px solid var(--ph-seam); display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
   .dock-tabs { height: var(--tab-height); flex: none; background: var(--dock-tab-well); display: flex; align-items: stretch; gap: 0; padding-right: 4px; box-shadow: inset 0 -1px 0 var(--ph-seam); }
   .dock-tab { height: 28px; padding: 5px 10px; border: 0; background: transparent; color: var(--ph-soft); font-size: 12px; line-height: 18px; white-space: nowrap; }
   .dock-tab:hover { color: var(--ph-text); }
@@ -131,11 +132,17 @@
   /* ===== 第三栏：搜索 / 文件夹 / 时间 / 标签 ===== */
   .col-filters { width: 240px; }
   .filters-body { padding: 0; display: flex; flex-direction: column; gap: 0; min-height: 0; flex: 1; overflow: hidden; }
-  .filters-top { flex: 65 1 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 6px 6px 4px; overflow-y: auto; overflow-x: hidden; }
+  /* 2026-12-22: 筛选/索引各自成面板组件，页签条固定在各自面板内部，不悬浮覆盖分隔线 */
+  .filters-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 1 1 0; overflow: hidden; background: var(--ph-panel); }
+  .filters-top-panel { flex: 65 1 0; }
+  .filters-bottom-panel { flex: 35 1 0; }
+  .filters-panel > .dock-tabs { flex: none; }
+  .filters-panel > .dock-tabs .dock-tab.active { border-radius: 0; }
+  .filters-top { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 6px 6px 4px; overflow-y: auto; overflow-x: hidden; }
   .filters-splitter { flex: 0 0 6px; position: relative; cursor: row-resize; background: transparent; }
   .filters-splitter::after { content: ""; position: absolute; left: 8px; right: 8px; top: 2px; height: 2px; border-radius: 2px; background: var(--ph-stroke-strong); transition: background 135ms; }
   .filters-splitter:hover::after, .filters-splitter:active::after { background: var(--ph-muted); }
-  .filters-bottom { flex: 35 1 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 4px 6px 6px; overflow-y: auto; overflow-x: hidden; }
+  .filters-bottom { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 8px 6px 6px; overflow-y: auto; overflow-x: hidden; }
   .search { height: 28px; border-radius: 7px; background: var(--ph-sunken); display: flex; align-items: center; gap: 6px; padding: 0 7px; box-shadow: inset 0 1px 2px rgba(0,0,0,.25); }
   .search svg { width: 13px; height: 13px; stroke: rgba(255,255,255,.62); fill: none; stroke-width: 1.35; stroke-linecap: round; }
   .search span { flex: 1; font-size: 12px; color: rgba(255,255,255,.62); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -335,9 +342,8 @@
   /* 2026-12-18: 左栏项目上下间隔 6px */
   .rail { gap: 6px; padding: 6px 0; }
 
-  /* 2026-12-18: 索引作为下方面板标题（与筛选同款 dock-tabs，贴在 35% 面板顶部） */
-  .filters-bottom-tabs { position: sticky; top: -4px; z-index: 2; margin: -4px -6px 0; width: calc(100% + 12px); }
-  .filters-bottom-tabs .dock-tab.active { border-radius: 7px 7px 0 0; }
+  /* 2026-12-22: 索引页签移出滚动区，作为索引面板的固定标题条（不再 sticky / 负边距覆盖边缘） */
+  .filters-bottom-tabs { position: static; z-index: auto; margin: 0; width: 100%; }
 
 /* 2026-12-18: 标签定义管理 / 重新打标 */
 .tag-head-actions { display: inline-flex; align-items: center; gap: 6px; }
@@ -556,6 +562,33 @@
   .rule-two-col .field { width: 100%; box-sizing: border-box; }
   .embed-model-mem { margin-top: 6px; font-size: 10.5px; line-height: 1.45; color: var(--ph-soft); word-break: break-word; }
   .embed-model-mem[data-semantic="ready"], .embed-model-mem[data-index="active"] { color: var(--ph-muted); }
+
+  /* ===== 2026-12-22 P1 二期：数据安全面板 / 索引可信度 / 语义跳过提示 ===== */
+  .settings-tablist .dock-tab { padding-left: 8px; padding-right: 8px; }
+  .safety-body { display: flex; flex-direction: column; gap: 6px; }
+  .safety-list { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 10px; }
+  .safety-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,.035); box-shadow: inset 0 0 0 1px var(--ph-stroke); font-size: 11.5px; }
+  .safety-kind { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: rgba(255,255,255,.08); color: var(--ph-muted); white-space: nowrap; }
+  .safety-label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+  .safety-time { color: var(--ph-soft); white-space: nowrap; font-size: 10.5px; }
+  .safety-actions { display: flex; gap: 4px; white-space: nowrap; }
+  .safety-empty { padding: 8px 4px; text-align: left; }
+  .safety-backups-head { margin-top: 10px; }
+  .index-trust-list { max-height: 46vh; overflow-y: auto; margin: 4px 0; }
+  .trust-row { padding: 9px 10px; border-radius: 8px; background: rgba(255,255,255,.035); box-shadow: inset 0 0 0 1px var(--ph-stroke); margin-bottom: 8px; }
+  .trust-row.has-issues { box-shadow: inset 0 0 0 1px rgba(255,190,90,.28); }
+  .trust-head { display: flex; align-items: center; gap: 6px; font-size: 12.5px; flex-wrap: wrap; }
+  .trust-mode { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: rgba(255,255,255,.08); color: var(--ph-muted); }
+  .trust-mode.is-warn { color: #f3c26b; background: rgba(243,194,107,.12); }
+  .trust-mode.is-ok { color: #8fd6a4; background: rgba(143,214,164,.12); }
+  .trust-warn { font-size: 10.5px; color: #f3c26b; }
+  .trust-metrics { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; font-size: 11px; color: var(--ph-muted); }
+  .trust-metrics b { color: var(--ph-text); font-family: var(--font-mono); font-weight: 600; }
+  .trust-metrics .is-warn, .trust-metrics .is-warn b { color: #f3c26b; }
+  .trust-foot { margin-top: 5px; font-size: 10.5px; color: var(--ph-soft); line-height: 1.5; }
+  .semantic-skip-bar { display: flex; align-items: center; gap: 10px; margin: 0 10px 6px; padding: 5px 10px; border-radius: 7px; background: rgba(243,194,107,.10); box-shadow: inset 0 0 0 1px rgba(243,194,107,.25); color: #f3c26b; font-size: 11.5px; }
+  .semantic-skip-bar[hidden] { display: none; }
+  .semantic-skip-bar .link { color: var(--ph-text); text-decoration: underline; cursor: pointer; background: none; border: 0; padding: 0; font-size: 11.5px; white-space: nowrap; }
 
   /* ===== 2026-12-21: 接力按钮 / 自定义菜单 / 设置里的工具列表 ===== */
   .relay-btn { flex: none; }
