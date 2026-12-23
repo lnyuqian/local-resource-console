@@ -9,6 +9,7 @@ import {
   listAllProjects,
   updateProjectRecord,
 } from './project-config.cjs';
+import { getArtworkPreview, isArtworkPreviewExt } from './artwork-preview.cjs';
 
 export type MediaKind = 'image' | 'video' | 'audio' | 'design' | 'model' | 'file' | 'other';
 
@@ -622,18 +623,51 @@ function resolveAllowedAssetPath(rawPath: unknown): string | null {
   return abs;
 }
 
-export async function getFileThumbnail(rawPath: unknown): Promise<{ ok: boolean; dataUrl?: string; message?: string }> {
-  const abs = resolveAllowedAssetPath(rawPath);
-  if (!abs) return { ok: false, message: '文件不在资源目录内或不存在' };
+export interface FileThumbnailResult {
+  ok: boolean;
+  dataUrl?: string;
+  width?: number;
+  height?: number;
+  source?: string;
+  message?: string;
+}
+
+async function getShellThumbnail(abs: string): Promise<FileThumbnailResult> {
   try {
     const img = await nativeImage.createThumbnailFromPath(abs, { width: 512, height: 512 });
     if (!img || img.isEmpty()) return { ok: false, message: '系统未返回缩略图' };
     const dataUrl = img.toDataURL();
     if (!dataUrl || dataUrl.length < 32) return { ok: false, message: '系统未返回缩略图' };
-    return { ok: true, dataUrl };
+    const size = img.getSize();
+    return { ok: true, dataUrl, width: size.width, height: size.height, source: 'shell' };
   } catch (err) {
     return { ok: false, message: `读取缩略图失败：${String(err).slice(0, 160)}` };
   }
+}
+
+/**
+ * 资源缩略图入口。
+ * - 默认/options.artworkPreview !== true：保持原来的 Windows Shell 缩略图路径；
+ * - options.artworkPreview === true 且为 PSD/PSB/AI/EPS：由 tools/artwork_preview.py 本地生成真实预览，
+ *   失败再退回系统缩略图。返回的 width/height 是预览图比例（按原比例，不拉伸）。
+ */
+export async function getFileThumbnail(
+  rawPath: unknown,
+  options?: { artworkPreview?: unknown },
+): Promise<FileThumbnailResult> {
+  const abs = resolveAllowedAssetPath(rawPath);
+  if (!abs) return { ok: false, message: '文件不在资源目录内或不存在' };
+  const wantsArtwork = !!options && typeof options === 'object' && options.artworkPreview === true && isArtworkPreviewExt(abs);
+  if (wantsArtwork) {
+    const artwork = await getArtworkPreview(abs);
+    if (artwork.ok && artwork.dataUrl) {
+      return { ok: true, dataUrl: artwork.dataUrl, width: artwork.width, height: artwork.height, source: artwork.source };
+    }
+    const shell = await getShellThumbnail(abs);
+    if (shell.ok) return { ...shell, message: artwork.message };
+    return { ok: false, message: artwork.message || shell.message };
+  }
+  return getShellThumbnail(abs);
 }
 
 export async function openAssetPath(rawPath: unknown): Promise<{ ok: boolean; message?: string }> {

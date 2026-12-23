@@ -275,7 +275,10 @@ ipcMain.handle('window:close', (event) => {
 });
 
 ipcMain.handle('assets:list-project', (_event, projectId: unknown) => listProjectAssets(String(projectId ?? '')));
-ipcMain.handle('assets:thumbnail', (_event, filePath: unknown) => getFileThumbnail(filePath));
+ipcMain.handle('assets:thumbnail', (_event, filePath: unknown, options: unknown) => {
+  const opts = options && typeof options === 'object' && !Array.isArray(options) ? options as { artworkPreview?: unknown } : undefined;
+  return getFileThumbnail(filePath, opts ? { artworkPreview: opts.artworkPreview === true } : undefined);
+});
 ipcMain.handle('assets:open-file', (_event, filePath: unknown) => openAssetPath(filePath));
 
 ipcMain.handle('assets:list-folder', (_event, projectId: unknown, folderPath: unknown) =>

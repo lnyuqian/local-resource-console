@@ -73,6 +73,14 @@
         "to": "tools/semantic_query.py"
       },
       {
+        "from": "tools/artwork_preview.py",
+        "to": "tools/artwork_preview.py"
+      },
+      {
+        "from": "tools/ghostscript",
+        "to": "tools/ghostscript"
+      },
+      {
         "from": "data/media-taxonomy.json",
         "to": "data/media-taxonomy.json"
       },

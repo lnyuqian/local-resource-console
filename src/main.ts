@@ -74,6 +74,24 @@ function lsSet(key: string, value: string): void {
   }
 }
 
+function normalizeZoomMaxMb(raw: unknown): number {
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return DEFAULT_ARTWORK_ZOOM_MAX_MB;
+  return Math.min(MAX_ARTWORK_ZOOM_LIMIT_MB, n);
+}
+
+function zoomMaxBytes(): number {
+  return normalizeZoomMaxMb(state.artworkZoomMaxMb) * 1024 * 1024;
+}
+
+/** 放大文件大小门控：卡片 data-bytes 为字节；缺失/0 视为可试，超过上限则不允许悬停放大。 */
+function cardWithinZoomLimit(card: HTMLElement | null): boolean {
+  if (!card) return false;
+  const size = Number(card.dataset.bytes);
+  if (!Number.isFinite(size) || size <= 0) return true;
+  return size <= zoomMaxBytes();
+}
+
 
 
 /* ============================================================
@@ -444,7 +462,7 @@ interface SupervisorResult {
 interface RendererApi {
   listProjectAssets(projectId: string): Promise<ProjectAssets>;
   listFolderAssets(projectId: string, folderPath: string): Promise<MediaFile[]>;
-  getAssetThumbnail?(filePath: string): Promise<{ ok: boolean; dataUrl?: string; message?: string }>;
+  getAssetThumbnail?(filePath: string, options?: { artworkPreview?: boolean }): Promise<{ ok: boolean; dataUrl?: string; width?: number; height?: number; source?: string; message?: string }>;
   openAssetPath?(filePath: string): Promise<{ ok: boolean; message?: string }>;
   probeProject(projectId: string): Promise<ProbeResult>;
   supervisorAction(projectId: string, action: 'start' | 'stop'): Promise<SupervisorResult>;
@@ -504,6 +522,12 @@ function getApi(): Partial<RendererApi> | undefined {
 
 type SortMode = 'relevance' | 'newest' | 'oldest' | 'name' | 'size' | 'ext' | 'tag';
 
+/** 悬停放大的文件大小上限（MB）：本机 12 GB 内存 / i5-10400 / GT 710 2 GB，默认建议 64 MB，可在项目设置里调整。 */
+const DEFAULT_ARTWORK_ZOOM_MAX_MB = 64;
+const MAX_ARTWORK_ZOOM_LIMIT_MB = 4096;
+const ZOOM_IDLE_DEFAULT_MS = 5 * 60 * 1000;
+const ARTWORK_ZOOM_VIDEO_EXTS = new Set(['MP4', 'MKV']);
+
 const state = {
   project: '' as string,
   wfProject: '' as string,
@@ -523,6 +547,10 @@ const state = {
   editingPath: false,
   gridColumns: 5,
   viewMode: 'zoom' as 'zoom' | 'waterfall',
+  /** 项目设置页签右侧「放大」开关：默认关闭；开启后 PSD/PSB/AI/EPS 缩略图像图片一样支持悬停放大。缩略图始终显示。 */
+  artworkZoomEnabled: false,
+  /** 大于该 MB 数的文件仍显示缩略图，但鼠标悬停不放大（手动打开/点击播放不受影响）。 */
+  artworkZoomMaxMb: DEFAULT_ARTWORK_ZOOM_MAX_MB,
   col2Collapsed: false,
   col3Collapsed: false,
   mediaTagSelected: null as string | null,
@@ -800,6 +828,11 @@ function appTemplate(): string {
   <div class="zoom-overlay" id="zoomOverlay">
     <div class="zoom-caption">预览已展开到窗口高度 · 点击放大图标收起（Esc）</div>
     <div class="zoom-stage"><img id="zoomImg" alt="放大预览"></div>
+  </div>
+
+  <div class="video-hover-overlay" id="videoHoverOverlay" aria-hidden="true">
+    <div class="zoom-caption">悬停放大播放（静音）· 移出或 Esc 收起 · 点播放按钮可带声音观看</div>
+    <div class="video-hover-stage"><video id="videoHoverPlayer" muted loop playsinline preload="metadata"></video></div>
   </div>
 
   <div class="video-overlay" id="videoOverlay" hidden>
@@ -1383,6 +1416,51 @@ async function searchAgentTagPreview(): Promise<void> {
   }
 }
 
+/** 项目设置页签栏内、紧随「项目设置」的悬停放大开关（默认关闭，状态存 localStorage）。缩略图不受该开关影响，始终显示。 */
+function artworkZoomSwitchHtml(): string {
+  const on = state.artworkZoomEnabled === true;
+  const tip = '悬停放大（默认关闭）：缩略图始终显示；开启后鼠标移到 PSD / PSB / AI / EPS 缩略图上会像图片一样放大预览';
+  return `<button class="dock-zoom-switch${on ? ' on' : ''}" id="artworkZoomToggle" type="button" role="switch" aria-checked="${on ? 'true' : 'false'}" aria-label="悬停放大" data-action="toggle-artwork-zoom" title="${tip}"><span class="dock-zoom-label">放大</span><span class="dock-zoom-track" aria-hidden="true"><span class="dock-zoom-knob"></span></span></button>`;
+}
+
+function syncArtworkZoomControls(): void {
+  const on = state.artworkZoomEnabled === true;
+  document.querySelectorAll<HTMLButtonElement>('[data-action="toggle-artwork-zoom"]').forEach((btn) => {
+    btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    btn.classList.toggle('on', on);
+  });
+}
+
+function toggleArtworkZoom(): void {
+  state.artworkZoomEnabled = state.artworkZoomEnabled !== true;
+  lsSet('lrc.artworkZoomEnabled', state.artworkZoomEnabled ? '1' : '0');
+  if (!state.artworkZoomEnabled) {
+    if (zoomCard && zoomCard.dataset.artPreview === '1') closeZoom();
+    closeVideoHoverZoom();
+  }
+  syncArtworkZoomControls();
+  toast(state.artworkZoomEnabled ? '悬停放大已开启' : '悬停放大已关闭');
+}
+
+function saveArtworkZoomLimitFromForm(): void {
+  const input = document.getElementById('artworkZoomMaxMb') as HTMLInputElement | null;
+  const raw = (input?.value ?? '').trim();
+  const n = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isFinite(n) || n < 1 || n > MAX_ARTWORK_ZOOM_LIMIT_MB) {
+    toast(`请输入 1–${MAX_ARTWORK_ZOOM_LIMIT_MB} 之间的整数 MB`);
+    input?.focus();
+    input?.select();
+    return;
+  }
+  state.artworkZoomMaxMb = n;
+  lsSet('lrc.artworkZoomMaxMb', String(n));
+  if (input) input.value = String(n);
+  // 上限调低后立即收起已超过新上限的放大预览（缩略图不受影响）。
+  if (zoomCard && !cardWithinZoomLimit(zoomCard)) closeZoom();
+  if (videoHoverCard && !cardWithinZoomLimit(videoHoverCard)) closeVideoHoverZoom();
+  toast(`悬停放大的文件上限已设为 ${n} MB`);
+}
+
 function settingsTabsHtml(active: 'projects' | 'mcp-cli' | 'safety'): string {
   const tabs: Array<{ id: 'projects' | 'mcp-cli' | 'safety'; label: string }> = [
     { id: 'projects', label: '项目设置' },
@@ -1391,7 +1469,9 @@ function settingsTabsHtml(active: 'projects' | 'mcp-cli' | 'safety'): string {
   ];
   const buttons = tabs.map((t) => {
     const on = active === t.id;
-    return `<button class="dock-tab${on ? ' active' : ''}" type="button" role="tab" id="settingsTab-${t.id}" aria-controls="settingsPanel-${t.id}" aria-selected="${on}" tabindex="${on ? 0 : -1}" data-action="settings-tab" data-tab="${t.id}">${t.label}</button>`;
+    const tab = `<button class="dock-tab${on ? ' active' : ''}" type="button" role="tab" id="settingsTab-${t.id}" aria-controls="settingsPanel-${t.id}" aria-selected="${on}" tabindex="${on ? 0 : -1}" data-action="settings-tab" data-tab="${t.id}">${t.label}</button>`;
+    // 用户要求：开关放在「项目设置」右边，MCP-CLI / 数据安全依次向后。
+    return t.id === 'projects' ? `${tab}${artworkZoomSwitchHtml()}` : tab;
   }).join('');
   return `<div class="dock-tabs settings-tabs">
     <div class="settings-tablist" role="tablist" aria-label="设置面板">
@@ -1873,6 +1953,20 @@ function renderRelaySettingsHtml(): string {
     </div>`;
 }
 
+function renderZoomSettingsHtml(): string {
+  return `
+    <div class="ps-zoom-prefs" id="zoomPrefs">
+      <div class="ps-zoom-head"><b>悬停放大</b><small>默认建议 ${DEFAULT_ARTWORK_ZOOM_MAX_MB} MB</small></div>
+      <div class="ps-zoom-row">
+        <label for="artworkZoomMaxMb">文件上限</label>
+        <input class="field ps-input" id="artworkZoomMaxMb" type="number" inputmode="numeric" min="1" max="${MAX_ARTWORK_ZOOM_LIMIT_MB}" step="1" value="${normalizeZoomMaxMb(state.artworkZoomMaxMb)}" aria-describedby="artworkZoomMaxHint">
+        <span class="unit">MB</span>
+        <button class="btn compact primary" type="button" id="artworkZoomLimitSave" data-action="save-zoom-limit">保存上限</button>
+      </div>
+      <div class="ps-hint" id="artworkZoomMaxHint">大于上限的文件只限制“鼠标悬停放大”，缩略图照常显示；手动打开/点击播放不受影响。范围 1–${MAX_ARTWORK_ZOOM_LIMIT_MB} MB，按本机内存/显卡性能调整。</div>
+    </div>`;
+}
+
 function renderProjectSettingsHtml(): string {
   const entries = state.projectConfig.custom;
   const rows = entries.map((e) => {
@@ -1905,6 +1999,7 @@ function renderProjectSettingsHtml(): string {
   return `
     ${settingsTabsHtml('projects')}
     <div class="ps-body" id="settingsPanel-projects" role="tabpanel" aria-labelledby="settingsTab-projects">
+      ${renderZoomSettingsHtml()}
       <div class="ps-section-head"><span>已有项目</span><span class="ps-head-right"><small>${entries.length} 个</small><button class="ps-plus" type="button" data-action="project-add-open" title="添加项目" aria-label="添加项目">＋</button></span></div>
       ${rows}
       ${addForm}
@@ -4193,16 +4288,28 @@ async function selectFolder(pid: string, folderPath: string, folderName: string)
   await loadCurrentFolderFiles(pid);
 }
 
-/* 设计 / 3D / 通用素材：懒加载系统缩略图（Windows Shell 可提供则显示，否则保留格式占位卡） */
-const assetThumbCache = new Map<string, string | null>();
-const assetThumbPending = new Set<string>();
-const assetThumbQueue: string[] = [];
+/* 设计 / 3D / 通用素材：懒加载缩略图；PSD/PSB/AI/EPS 始终优先使用本地生成的原比例缩略图（悬停放大另由「放大」开关控制） */
+interface AssetThumbData {
+  dataUrl: string;
+  width?: number;
+  height?: number;
+}
+const assetThumbCache = new Map<string, AssetThumbData | null>();
+const assetThumbPending = new Map<string, number>();
+const assetThumbQueue: Array<{ path: string; artwork: boolean; gen: number }> = [];
 let assetThumbActive = 0;
+let assetThumbGeneration = 0;
 const ASSET_THUMB_CONCURRENCY = 3;
-// 512px 缩略图是 data URL，长期驻留内存可观；只保留最近用到的 160 张（含失败占位），旧的按 LRU 淘汰。
+const ARTWORK_PREVIEW_EXTS = new Set(['PSD', 'PSB', 'AI', 'EPS']);
+// data URL 长期驻留内存可观；只保留最近用到的 160 张（含失败占位），旧的按 LRU 淘汰。
 const ASSET_THUMB_CACHE_MAX = 160;
 
-function rememberAssetThumb(path: string, value: string | null): void {
+function isArtworkPreviewFile(nameOrPath: string): boolean {
+  const m = /\.([a-z0-9]+)$/i.exec(nameOrPath);
+  return !!m && ARTWORK_PREVIEW_EXTS.has(m[1].toUpperCase());
+}
+
+function rememberAssetThumb(path: string, value: AssetThumbData | null): void {
   if (assetThumbCache.has(path)) assetThumbCache.delete(path);
   assetThumbCache.set(path, value);
   while (assetThumbCache.size > ASSET_THUMB_CACHE_MAX) {
@@ -4212,39 +4319,63 @@ function rememberAssetThumb(path: string, value: string | null): void {
   }
 }
 
-function applyAssetThumb(path: string, dataUrl: string): void {
-  rememberAssetThumb(path, dataUrl);
+function applyAssetThumb(path: string, thumb: AssetThumbData): void {
+  rememberAssetThumb(path, thumb);
   document.querySelectorAll<HTMLElement>('.asset-card').forEach((card) => {
     if (card.dataset.path !== path) return;
     const img = card.querySelector<HTMLImageElement>('.asset-thumb-img');
     const wrap = card.querySelector<HTMLElement>('.asset-thumb');
     if (!img) return;
-    img.src = dataUrl;
+    img.src = thumb.dataUrl;
     img.hidden = false;
     wrap?.classList.add('has-thumb');
+    if (card.dataset.artPreview === '1' && wrap) {
+      // 原比例缩略图：素材卡不再是固定的 4:3 盒，而是按预览图宽高比收缩/展开（和普通图片卡一致）。
+      const ratioText = (width: number | undefined, height: number | undefined): string => {
+        const w = Number(width) || 0, h = Number(height) || 0;
+        return w > 0 && h > 0 ? `${w} / ${h}` : '';
+      };
+      let ratio = ratioText(thumb.width, thumb.height);
+      if (!ratio) {
+        const apply = (): void => {
+          const loaded = ratioText(img.naturalWidth, img.naturalHeight);
+          if (loaded) wrap.style.aspectRatio = loaded;
+        };
+        if (img.complete) apply();
+        else img.addEventListener('load', apply, { once: true });
+      } else {
+        wrap.style.aspectRatio = ratio;
+      }
+      wrap.classList.add('natural-ratio');
+    }
   });
 }
 
 async function pumpAssetThumbQueue(): Promise<void> {
   if (assetThumbActive >= ASSET_THUMB_CONCURRENCY) return;
   while (assetThumbActive < ASSET_THUMB_CONCURRENCY && assetThumbQueue.length > 0) {
-    const path = assetThumbQueue.shift() as string;
-    if (assetThumbCache.has(path)) {
-      assetThumbPending.delete(path);
+    const task = assetThumbQueue.shift() as { path: string; artwork: boolean; gen: number };
+    if (task.gen !== assetThumbGeneration) continue;
+    if (assetThumbCache.has(task.path)) {
+      if (assetThumbPending.get(task.path) === task.gen) assetThumbPending.delete(task.path);
       continue;
     }
+    if (assetThumbPending.get(task.path) !== task.gen) continue;
     assetThumbActive += 1;
     void (async () => {
       try {
         const api = getApi();
-        const res = api && typeof api.getAssetThumbnail === 'function' ? await api.getAssetThumbnail(path) : null;
+        const res = api && typeof api.getAssetThumbnail === 'function'
+          ? await api.getAssetThumbnail(task.path, task.artwork ? { artworkPreview: true } : undefined)
+          : null;
+        if (task.gen !== assetThumbGeneration) return;
         const dataUrl = res && res.ok && typeof res.dataUrl === 'string' && res.dataUrl.startsWith('data:image/') ? res.dataUrl : '';
-        if (dataUrl) applyAssetThumb(path, dataUrl);
-        else rememberAssetThumb(path, null);
+        if (dataUrl) applyAssetThumb(task.path, { dataUrl, width: res?.width, height: res?.height });
+        else rememberAssetThumb(task.path, null);
       } catch {
-        rememberAssetThumb(path, null);
+        if (task.gen === assetThumbGeneration) rememberAssetThumb(task.path, null);
       } finally {
-        assetThumbPending.delete(path);
+        if (assetThumbPending.get(task.path) === task.gen) assetThumbPending.delete(task.path);
         assetThumbActive -= 1;
         void pumpAssetThumbQueue();
       }
@@ -4252,15 +4383,16 @@ async function pumpAssetThumbQueue(): Promise<void> {
   }
 }
 
-function requestAssetThumb(path: string): void {
+function requestAssetThumb(path: string, artwork = false): void {
   if (!path || assetThumbCache.has(path) || assetThumbPending.has(path)) return;
   const api = getApi();
   if (!api || typeof api.getAssetThumbnail !== 'function') {
     rememberAssetThumb(path, null);
     return;
   }
-  assetThumbPending.add(path);
-  assetThumbQueue.push(path);
+  const gen = assetThumbGeneration;
+  assetThumbPending.set(path, gen);
+  assetThumbQueue.push({ path, artwork, gen });
   void pumpAssetThumbQueue();
 }
 
@@ -4272,7 +4404,7 @@ function activateAssetThumb(card: HTMLElement): void {
     if (cached) applyAssetThumb(path, cached);
     return;
   }
-  requestAssetThumb(path);
+  requestAssetThumb(path, card.dataset.artPreview === '1');
 }
 
 function assetCardHtml(file: MediaFile): string {
@@ -4281,8 +4413,9 @@ function assetCardHtml(file: MediaFile): string {
   const selected = state.selectedFiles.has(file.path);
   const favLabel = fav ? '取消收藏' : '收藏';
   const ext = fileExt(file.name) || 'FILE';
+  const artPreview = file.kind === 'design' && isArtworkPreviewFile(file.name);
   return `
-    <article class="card asset-card asset-${esc(file.kind)}${selected ? ' sel' : ''}" data-path="${esc(file.path)}" data-file="${esc(file.name)}" data-kind="${esc(file.kind)}" data-thumb-path="${esc(file.path)}" data-ext="${esc(ext)}" draggable="true" title="双击用系统默认应用打开">
+    <article class="card asset-card asset-${esc(file.kind)}${selected ? ' sel' : ''}${artPreview ? ' art-preview-card' : ''}" data-path="${esc(file.path)}" data-file="${esc(file.name)}" data-kind="${esc(file.kind)}" data-thumb-path="${esc(file.path)}" data-ext="${esc(ext)}" data-bytes="${Number(file.size) || 0}"${artPreview ? ' data-art-preview="1"' : ''} draggable="true" title="双击用系统默认应用打开">
       <div class="thumb asset-thumb">
         <div class="asset-fallback" aria-hidden="true">
           <span class="asset-ext">${esc(ext)}</span>
@@ -4310,7 +4443,7 @@ function mediaCardHtml(file: MediaFile): string {
     const ratio = imageAspectCache.get(file.path);
     const ratioStyle = ratio ? ` style="aspect-ratio:${ratio}"` : '';
     return `
-      <article class="card${selected ? ' sel' : ''}" data-path="${esc(file.path)}" data-file="${esc(file.name)}" data-kind="image" draggable="true">
+      <article class="card${selected ? ' sel' : ''}" data-path="${esc(file.path)}" data-file="${esc(file.name)}" data-kind="image" data-bytes="${Number(file.size) || 0}" draggable="true">
         <div class="thumb">
           <img class="lazy-card-img" data-lazy-src="${esc(file.url)}" data-lazy-path="${esc(file.path)}" alt="${esc(file.name)}" draggable="false" decoding="async"${ratioStyle}>
           <button class="favorite${fav ? ' on' : ''}" type="button" title="${favLabel}" aria-label="${favLabel}">${ICON_STAR}</button>
@@ -4328,7 +4461,7 @@ function mediaCardHtml(file: MediaFile): string {
     const selected = state.selectedFiles.has(file.path);
     const favLabel = fav ? '取消收藏' : '收藏';
     return `
-      <article class="card${selected ? ' sel' : ''}" data-path="${esc(file.path)}" data-file="${esc(file.name)}" data-kind="video" draggable="true">
+      <article class="card${selected ? ' sel' : ''}" data-path="${esc(file.path)}" data-file="${esc(file.name)}" data-kind="video" data-bytes="${Number(file.size) || 0}" draggable="true">
         <div class="thumb">
           <video class="video-el" data-lazy-src="${esc(file.url)}" muted preload="metadata" playsinline draggable="false"></video>
           <button class="favorite${fav ? ' on' : ''}" type="button" title="${favLabel}" aria-label="${favLabel}">${ICON_STAR}</button>
@@ -4346,7 +4479,7 @@ function mediaCardHtml(file: MediaFile): string {
   const waves = [8, 14, 9, 16, 11, 18, 7, 13, 10, 15, 8, 12, 17, 9, 14, 7, 12, 10, 15, 8].map((h) => `<i style="height:${h}px"></i>`).join('');
   const selected = state.selectedFiles.has(file.path);
   return `
-    <article class="card audio-card${selected ? ' sel' : ''}" data-path="${esc(file.path)}" data-file="${esc(file.name)}" data-kind="audio" draggable="true">
+    <article class="card audio-card${selected ? ' sel' : ''}" data-path="${esc(file.path)}" data-file="${esc(file.name)}" data-kind="audio" data-bytes="${Number(file.size) || 0}" draggable="true">
       <div class="audio-top">
         <button class="aplay" type="button" title="播放 / 暂停" aria-label="播放 ${esc(file.name)}">${ICON_PLAY}</button>
         <div class="wave">${waves}</div>
@@ -4420,6 +4553,7 @@ function renderMasonry(): void {
   masonryImgObserver = null;
   clearHoverTimer();
   clearLongPress();
+  closeVideoHoverZoom();
   hoverCard = null;
   pauseAllInlineMedia();
   const assets = state.assetsCache[state.project];
@@ -4619,6 +4753,10 @@ let zoomHoverAnchor: HTMLElement | null = null;
 let zoomPath = '';
 let videoOverlayCard: HTMLElement | null = null;
 let videoOverlayPath = '';
+let videoHoverCard: HTMLElement | null = null;
+let videoHoverPath = '';
+let videoHoverErrorNotified = '';
+let zoomIdleTimer: number | undefined;
 let lastActiveCard: HTMLElement | null = null;
 let pointerDownCard: HTMLElement | null = null;
 let longPressTimer: number | undefined;
@@ -4649,6 +4787,7 @@ function openZoomCard(card: HTMLElement, keepAnchor = false): boolean {
   if (!src) return false;
   const overlayImg = document.getElementById('zoomImg') as HTMLImageElement | null;
   if (!overlayImg) return false;
+  closeVideoHoverZoom();
   overlayImg.src = src;
   overlayImg.alt = img.alt || card.dataset.file || '';
   zoomCard = card;
@@ -4667,6 +4806,7 @@ function openZoom(img: HTMLImageElement): void {
   }
   const overlayImg = document.getElementById('zoomImg') as HTMLImageElement | null;
   if (!overlayImg) return;
+  closeVideoHoverZoom();
   overlayImg.src = img.currentSrc || img.src;
   overlayImg.alt = img.alt || '';
   zoomCard = null;
@@ -4677,9 +4817,101 @@ function openZoom(img: HTMLImageElement): void {
 
 function closeZoom(): void {
   document.body.classList.remove('zoom-open');
+  const overlayImg = document.getElementById('zoomImg') as HTMLImageElement | null;
+  if (overlayImg) {
+    // 收起时释放隐藏 <img> 对放大图的引用/解码缓存；下次放大时重新赋 src。
+    overlayImg.removeAttribute('src');
+    overlayImg.alt = '';
+  }
   zoomCard = null;
   zoomHoverAnchor = null;
   zoomPath = '';
+}
+
+/** MP4/MKV 悬停放大：非阻塞全窗浮层静音循环播放，移出/Esc/点击/无操作超时即暂停并释放解码器。 */
+function closeVideoHoverZoom(): void {
+  document.body.classList.remove('video-zoom-open');
+  const player = document.getElementById('videoHoverPlayer') as HTMLVideoElement | null;
+  if (player) {
+    try { player.pause(); } catch { /* ignore */ }
+    try { player.currentTime = 0; } catch { /* ignore */ }
+    player.removeAttribute('src');
+    try { player.load(); } catch { /* ignore */ }
+  }
+  videoHoverCard = null;
+  videoHoverPath = '';
+}
+
+function openVideoHoverZoom(card: HTMLElement): boolean {
+  const overlay = document.getElementById('videoHoverOverlay');
+  const player = document.getElementById('videoHoverPlayer') as HTMLVideoElement | null;
+  if (!overlay || !player) return false;
+  const inline = card.querySelector<HTMLVideoElement>('video.video-el');
+  const src = inline?.currentSrc || inline?.getAttribute('src') || inline?.dataset.lazySrc || '';
+  if (!src) return false;
+  closeZoom();
+  closeVideoPlayer();
+  pauseAllInlineMedia();
+  clearHoverTimer();
+  videoHoverCard = card;
+  videoHoverPath = card.dataset.path || '';
+  lastActiveCard = card;
+  player.muted = true;
+  player.defaultMuted = true;
+  player.loop = true;
+  player.playsInline = true;
+  player.src = src;
+  try { player.currentTime = 0; } catch { /* metadata not ready yet */ }
+  document.body.classList.add('video-zoom-open');
+  try {
+    const pr = player.play();
+    if (pr && typeof pr.catch === 'function') {
+      pr.catch(() => {
+        if (videoHoverCard === card) {
+          if (videoHoverErrorNotified !== src) {
+            videoHoverErrorNotified = src;
+            toast('该视频无法放大预览（编码或容器不受支持）');
+          }
+          closeVideoHoverZoom();
+        }
+      });
+    }
+  } catch {
+    closeVideoHoverZoom();
+  }
+  return true;
+}
+
+function zoomIdleTimeoutMs(): number {
+  const raw = Number(lsGet('lrc.zoomIdleMs'));
+  return Number.isFinite(raw) && raw >= 200 ? Math.floor(raw) : ZOOM_IDLE_DEFAULT_MS;
+}
+
+/** 无操作超时（默认 5 分钟）：收起放大层、释放图片/视频解码与渲染端缩略图 LRU 内存缓存；可见缩略图保留在 DOM，磁盘缓存下次可直接复用。 */
+function clearZoomCachesOnIdle(): void {
+  closeZoom();
+  closeVideoHoverZoom();
+  assetThumbGeneration += 1;
+  assetThumbQueue.length = 0;
+  assetThumbPending.clear();
+  assetThumbCache.clear();
+  imageAspectCache.clear();
+}
+
+function resetZoomIdleTimer(): void {
+  if (zoomIdleTimer !== undefined) window.clearTimeout(zoomIdleTimer);
+  zoomIdleTimer = window.setTimeout(() => {
+    zoomIdleTimer = undefined;
+    clearZoomCachesOnIdle();
+  }, zoomIdleTimeoutMs());
+}
+
+function bindZoomIdleCleanup(): void {
+  const onActivity = (): void => resetZoomIdleTimer();
+  for (const ev of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart', 'input']) {
+    window.addEventListener(ev, onActivity, { passive: true, capture: true });
+  }
+  resetZoomIdleTimer();
 }
 
 function navigateZoomImage(delta: number): void {
@@ -4752,6 +4984,7 @@ function pauseAllInlineMedia(): void {
 function closeVideoPlayer(): void {
   const overlay = document.getElementById('videoOverlay');
   const video = document.getElementById('videoPlayer') as HTMLVideoElement | null;
+  closeVideoHoverZoom();
   if (video) {
     try { video.pause(); } catch { /* ignore */ }
     try { video.currentTime = 0; } catch { /* ignore */ }
@@ -4895,12 +5128,25 @@ function handleCardHoverIn(e: MouseEvent): void {
     const kind = card.dataset.kind;
     if (kind === 'image') {
       if (state.viewMode !== 'zoom') return;
+      if (!cardWithinZoomLimit(card)) return;
       const img = card.querySelector<HTMLImageElement>('.thumb img');
       if (img) openZoom(img);
+    } else if (kind === 'design') {
+      // 「放大」开关开启后，PSD/PSB/AI/EPS 缩略图复用图片的悬停放大浮层（缩略图本身始终显示）。
+      if (state.artworkZoomEnabled !== true || card.dataset.artPreview !== '1') return;
+      if (!cardWithinZoomLimit(card)) return;
+      const img = card.querySelector<HTMLImageElement>('.asset-thumb-img');
+      if (img && !img.hidden && (img.currentSrc || img.getAttribute('src'))) openZoomCard(card);
     } else if (kind === 'audio') {
       startHoverAudio(card);
     } else if (kind === 'video') {
-      startHoverVideo(card);
+      const ext = fileExt(card.dataset.file || '').toUpperCase();
+      if (state.artworkZoomEnabled === true && ARTWORK_ZOOM_VIDEO_EXTS.has(ext) && cardWithinZoomLimit(card)) {
+        if (!openVideoHoverZoom(card)) startHoverVideo(card);
+      } else {
+        // 开关关闭、非 MP4/MKV 或超过大小上限：保持原来的小卡片内悬停播放，不放大。
+        startHoverVideo(card);
+      }
     }
   }, HOVER_DELAY_MS);
 }
@@ -4915,6 +5161,7 @@ function handleCardHoverOut(e: MouseEvent): void {
     clearHoverTimer();
   }
   if (zoomCard === card || zoomHoverAnchor === card) closeZoom();
+  if (videoHoverCard === card) closeVideoHoverZoom();
   const kind = card.dataset.kind;
   if (kind === 'audio' && card.dataset.hoverPlaying === '1') stopHoverAudio(card);
   else if (kind === 'video' && card.dataset.hoverPlaying === '1') stopHoverVideo(card);
@@ -5820,6 +6067,7 @@ function handleClick(e: MouseEvent): void {
   }
 
   /* ---- 放大预览为非阻塞悬停预览：任意点击先收起并继续执行本次点击 ---- */
+  if (document.body.classList.contains('video-zoom-open')) closeVideoHoverZoom();
   if (document.body.classList.contains('zoom-open')) {
     closeZoom();
   }
@@ -6163,6 +6411,10 @@ function handleClick(e: MouseEvent): void {
     void refreshCurrentAssets();
   } else if (action === 'add-custom-resource') {
     openCustomResModal();
+  } else if (action === 'toggle-artwork-zoom') {
+    toggleArtworkZoom();
+  } else if (action === 'save-zoom-limit') {
+    saveArtworkZoomLimitFromForm();
   } else if (action === 'settings-tab') {
     const rawTab = actionEl.dataset.tab;
     const tab: 'projects' | 'mcp-cli' | 'safety' = rawTab === 'mcp-cli' ? 'mcp-cli' : rawTab === 'safety' ? 'safety' : 'projects';
@@ -6565,6 +6817,11 @@ function handleKeydown(e: KeyboardEvent): void {
     void addRelayToolFromForm();
     return;
   }
+  if (keyTarget?.id === 'artworkZoomMaxMb' && e.key === 'Enter') {
+    e.preventDefault();
+    saveArtworkZoomLimitFromForm();
+    return;
+  }
   if (keyTarget?.id === 'agentTagSearch' && !e.isComposing && e.key === 'Enter') {
     e.preventDefault();
     void searchAgentTagPreview();
@@ -6598,6 +6855,7 @@ function handleKeydown(e: KeyboardEvent): void {
       closeVideoPlayer();
       return;
     }
+    if (document.body.classList.contains('video-zoom-open')) closeVideoHoverZoom();
     if (document.body.classList.contains('zoom-open')) {
       closeZoom();
     }
@@ -6658,11 +6916,22 @@ function init(): void {
   state.favorites = loadFavorites();
   const savedViewMode = lsGet('lrc.viewMode');
   if (savedViewMode === 'waterfall') state.viewMode = 'waterfall';
+  state.artworkZoomEnabled = lsGet('lrc.artworkZoomEnabled') === '1';
+  state.artworkZoomMaxMb = normalizeZoomMaxMb(lsGet('lrc.artworkZoomMaxMb'));
   const savedSortMode = normalizeSortMode(lsGet('lrc.sortMode'));
   if (savedSortMode && savedSortMode !== 'relevance') state.sortMode = savedSortMode;
   applyProjectConfig(defaultProjectConfigView(), false);
 
   root.innerHTML = appTemplate();
+  document.getElementById('videoHoverPlayer')?.addEventListener('error', () => {
+    if (!videoHoverCard) return;
+    const src = document.getElementById('videoHoverPlayer')?.getAttribute('src') || '';
+    if (src && videoHoverErrorNotified !== src) {
+      videoHoverErrorNotified = src;
+      toast('该视频无法放大预览（编码或容器不受支持）');
+    }
+    closeVideoHoverZoom();
+  });
   updateViewModeUI();
   updateTagDefButtons();
   updateSortButtonUI();
@@ -6927,9 +7196,11 @@ function init(): void {
   // 放大预览不拦截任何鼠标事件；鼠标离开原卡片即自动收起
   document.addEventListener('wheel', () => {
     if (document.body.classList.contains('zoom-open')) closeZoom();
+    if (document.body.classList.contains('video-zoom-open')) closeVideoHoverZoom();
   }, { passive: true });
 
   document.addEventListener('keydown', handleKeydown);
+  bindZoomIdleCleanup();
 }
 
 // 启动渲染

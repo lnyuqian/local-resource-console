@@ -247,6 +247,11 @@
   body.zoom-open .zoom-overlay { opacity: 1; visibility: visible; pointer-events: none; transition: opacity 190ms cubic-bezier(.2,.7,.3,1); }
   .zoom-stage { height: calc(100vh - 16px); display: flex; align-items: center; justify-content: center; }
   .zoom-stage img { height: 100%; width: auto; max-width: calc(100vw - 24px); object-fit: contain; border-radius: 12px; box-shadow: 0 12px 34px rgba(0,0,0,.75); background: #2e2e2e; }
+  /* 悬停放大开关开启时：MP4/MKV 与图片一样全窗放大（静音循环预览，移出即收起并释放解码器） */
+  .video-hover-overlay { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; background: transparent; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 190ms cubic-bezier(.2,.7,.3,1), visibility 0s linear 190ms; }
+  body.video-zoom-open .video-hover-overlay { opacity: 1; visibility: visible; pointer-events: none; transition: opacity 190ms cubic-bezier(.2,.7,.3,1); }
+  .video-hover-stage { height: calc(100vh - 16px); display: flex; align-items: center; justify-content: center; }
+  #videoHoverPlayer { height: 100%; width: auto; max-width: calc(100vw - 24px); object-fit: contain; border-radius: 12px; box-shadow: 0 12px 34px rgba(0,0,0,.75); background: #000; }
   .zoom-caption { position: absolute; left: 16px; top: 8px; height: 24px; padding: 0 10px; border-radius: 999px; background: rgba(0,0,0,.62); color: var(--ph-muted); font-size: 11px; display: flex; align-items: center; white-space: nowrap; }
 
   /* ===== 多选与拖放到 Photoshop / DSH 对话窗口 ===== */
@@ -426,6 +431,15 @@
   .ps-row-actions .btn { height: 22px; padding: 0 8px; font-size: 10.5px; }
   .ps-add { flex: none; display: flex; flex-direction: column; gap: 5px; padding: 6px 7px; border-radius: 8px; background: var(--ph-control); box-shadow: inset 0 0 0 1px var(--ph-stroke); margin-bottom: 8px; }
   .ps-add .btn { align-self: flex-start; height: 24px; padding: 0 9px; font-size: 11px; }
+  /* 项目设置页顶部：悬停放大文件大小上限（默认 64 MB，可保存到 localStorage） */
+  .ps-zoom-prefs { flex: none; display: flex; flex-direction: column; gap: 5px; padding: 6px 7px; border-radius: 8px; background: var(--ph-control); box-shadow: inset 0 0 0 1px var(--ph-stroke); }
+  .ps-zoom-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--ph-muted); }
+  .ps-zoom-head small { font-size: 10px; color: var(--ph-soft); font-weight: 400; }
+  .ps-zoom-row { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--ph-soft); }
+  .ps-zoom-row input { width: 64px; height: 22px; padding: 0 5px; font-size: 10.5px; text-align: right; }
+  .ps-zoom-row .btn { height: 22px; padding: 0 8px; font-size: 10.5px; }
+  .ps-zoom-row .unit { color: var(--ph-muted); font-family: var(--font-mono); font-size: 10px; }
+  .ps-zoom-prefs .ps-hint { font-size: 10px; line-height: 1.45; color: var(--ph-soft); margin: 0; }
   .ps-info { padding: 8px 9px; display: flex; flex-direction: column; gap: 6px; font-size: 11px; color: var(--ph-muted); overflow-y: auto; min-height: 0; }
   .ps-info-row { display: flex; flex-direction: column; gap: 2px; }
   .ps-info-row span { font-size: 10px; color: var(--ph-soft); }
@@ -453,6 +467,7 @@
   .asset-thumb .asset-thumb-img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; background: #232326; z-index: 1; }
   .asset-thumb .asset-thumb-img[hidden] { display: none; }
   .asset-thumb.has-thumb .asset-fallback { display: none; }
+  .asset-card.art-preview-card .asset-thumb.has-thumb { background: #232326; }
   .asset-open { position: absolute; right: 6px; top: 30px; z-index: 3; width: 22px; height: 22px; border: 0; border-radius: 6px; background: rgba(0,0,0,.5); color: var(--ph-text); display: flex; align-items: center; justify-content: center; padding: 0; cursor: pointer; }
   .asset-open:hover { background: rgba(0,0,0,.75); color: #fff; }
   .asset-open svg { width: 12px; height: 12px; }
@@ -461,7 +476,16 @@
   .asset-card .img-caption { z-index: 2; }
 
   /* 2026-12-20: 项目设置第二栏内的「项目设置 / MCP-CLI」可切换标签与 MCP-CLI 面板 */
-  .settings-tablist { display: flex; align-items: stretch; min-width: 0; }
+  .settings-tablist { display: flex; align-items: stretch; min-width: 0; flex: 1 1 auto; overflow: hidden; }
+  /* 项目设置页签右侧：悬停放大开关（默认关闭；缩略图始终显示）。紧凑胶囊样式，保留可读的「放大」文字。 */
+  .dock-zoom-switch { flex: none; align-self: center; display: inline-flex; align-items: center; gap: 3px; height: 22px; margin: 0 1px; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; color: var(--ph-soft); font-size: 10.5px; line-height: 1; white-space: nowrap; cursor: pointer; }
+  .dock-zoom-switch:hover { background: var(--ph-control-hover); color: var(--ph-text); }
+  .dock-zoom-switch.on { color: var(--ph-text); }
+  .dock-zoom-track { position: relative; width: 22px; height: 12px; border-radius: 999px; background: var(--ph-sunken); box-shadow: inset 0 0 0 1px var(--ph-stroke-strong); flex: none; transition: background 140ms ease; }
+  .dock-zoom-knob { position: absolute; left: 2px; top: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--ph-soft); transition: transform 140ms ease, background 140ms ease; }
+  .dock-zoom-switch.on .dock-zoom-track { background: var(--ph-accent); box-shadow: inset 0 0 0 1px transparent; }
+  .dock-zoom-switch.on .dock-zoom-knob { transform: translateX(10px); background: #fff; }
+  .dock-zoom-switch:focus-visible { outline: 1px solid var(--ph-accent); outline-offset: 1px; }
   .agent-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 8px 7px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; animation: agent-panel-in 140ms cubic-bezier(.2,.7,.3,1); }
   @keyframes agent-panel-in { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; transform: none; } }
   .agent-body::-webkit-scrollbar { width: 9px; }
@@ -567,7 +591,7 @@
   .embed-model-mem[data-semantic="ready"], .embed-model-mem[data-index="active"] { color: var(--ph-muted); }
 
   /* ===== 2026-12-22 P1 二期：数据安全面板 / 索引可信度 / 语义跳过提示 ===== */
-  .settings-tablist .dock-tab { padding-left: 8px; padding-right: 8px; }
+  .settings-tablist .dock-tab { padding-left: 6px; padding-right: 6px; }
   .safety-body { display: flex; flex-direction: column; gap: 6px; }
   .safety-list { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 10px; }
   .safety-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,.035); box-shadow: inset 0 0 0 1px var(--ph-stroke); font-size: 11.5px; }

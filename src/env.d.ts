@@ -37,6 +37,9 @@ interface ProjectAssets {
 interface FileThumbnailResult {
   ok: boolean;
   dataUrl?: string;
+  width?: number;
+  height?: number;
+  source?: string;
   message?: string;
 }
 
@@ -473,7 +476,7 @@ declare global {
       closeWindow: () => Promise<void>;
       listProjectAssets: (projectId: string) => Promise<ProjectAssets>;
       listFolderAssets: (projectId: string, folderPath: string) => Promise<MediaFile[]>;
-      getAssetThumbnail: (filePath: string) => Promise<FileThumbnailResult>;
+      getAssetThumbnail: (filePath: string, options?: { artworkPreview?: boolean }) => Promise<FileThumbnailResult>;
       openAssetPath: (filePath: string) => Promise<OpenAssetResult>;
       probeProject: (projectId: string) => Promise<ProbeResult>;
       supervisorAction: (projectId: string, action: 'start' | 'stop') => Promise<SupervisorResult>;

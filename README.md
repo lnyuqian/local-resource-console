@@ -24,6 +24,8 @@
 - **接力动作**：资源卡右键或选项栏「接力」可复制绝对/相对路径、AI 清单（Markdown）、JSON 清单，用系统默认应用打开或在资源管理器中显示；「项目设置」可配置外部 `.exe/.com` 工具（`<userData>/relay-tools.json`）直接打开选中文件/`.blend`/`.psd` 等。
 - **MCP / CLI 接入**：应用内提供仅监听 `127.0.0.1` 的本地工具桥，每次启动生成随机令牌；`agent/lrc-agent.mjs` 是零第三方依赖的 MCP stdio server 与 CLI，含项目、标签、语义、选中与收藏集工具。
 - **开机启动**：顶部菜单「编辑 → 开机启动」提供复选开关，勾选状态从系统登录启动项实时读回，切换后立即写入或移除当前用户的 Windows 登录启动项（`HKCU\...\Run`，不需要管理员权限）；关闭再打开应用、重启后勾选状态保持。安装版登记安装后的程序 exe，开发版单独使用「本机资源管理器Dev」名称与项目目录参数，两者互不覆盖。
+- **PSD / AI / EPS 缩略图始终显示 + 悬停放大开关（默认关闭）**：PSD/PSB/AI/EPS 始终生成真实缩略图并按原宽高比排版，不依赖开关；SVG、普通图片/视频仍由浏览器原生显示。在「项目设置」页签右侧的「放大」开关（原有 MCP-CLI、数据安全及收起箭头整体右移，不溢出 275px 栏宽）默认关闭并持久化在 `localStorage['lrc.artworkZoomEnabled']`：关闭时缩略图照常显示但以上设计稿不悬停放大；开启后悬停 `.ai/.psd/.psb/.eps` 缩略图弹出全窗高静音放大预览（移出/Esc 收起），悬停 `.mp4/.mkv` 则在全窗静音循环播放放大预览（移出/Esc/点击/空闲收起并释放视频解码器），点播放按钮仍打开原带控件、可出声的播放器。`.ai` 已含在 AI 格式内。
+- **放大文件大小上限与空闲清缓存**：项目设置顶部「悬停放大 · 文件上限」可设 1–4096 MB 的整数并保存（`localStorage['lrc.artworkZoomMaxMb']`）；**本机 12 GB 内存 / i5-10400 6 核 12 线程 / GT 710 2 GB，默认建议并设 64 MB**。大于上限的文件仍正常显示缩略图（包括超过上限的 PSD 也照常生成），但悬停不放大；手动打开、双击/播放按钮播放不受限制。无操作超过 5 分钟（默认 `300000 ms`，鼠标/键盘/滚轮/触摸/输入会重置计时）自动收起放大层、释放图片与视频 src/解码器，并清空渲染端缩略图 LRU 与比例内存缓存；可见缩略图保留在 DOM，磁盘预览缓存保留供下次渲染复用。PSD/PSB 先由 `LRC_PYTHON` 环境中的 Pillow 读取合并图，必要时回退 ImageMagick；AI（PDF 兼容）/EPS 用随项目附带的 Ghostscript 运行库 `tools/ghostscript/win32-x64` 离线栅格化；生成结果按源文件路径/大小/mtime 缓存到 `<userData>/cache/artwork-preview/`。
 - **本机数据边界**：运行期配置、状态、日志、标签索引和桥信息写入 Electron `userData`（可用 `LRC_USER_DATA` 隔离）；仓库中不包含真实资源或用户数据。
 
 ## 界面概览
@@ -74,7 +76,7 @@ npm run dist    # 构建并输出 release\LocalResourceConsole-Setup-<version>.e
 
 - **程序与数据分开存放**：安装目录只包含程序文件（`dist`、编译后的 `dist-electron` 与 `resources` 下的脚本）；手动添加的项目（`project-config.json`）、模型设置（`embed-settings.json`）、收藏集、回收站/备份与已生成的索引（`embed/index/<项目id>/`）都保存在 `%APPDATA%\本机资源管理器`。该目录不随版本号、安装目录或 exe 路径变化。开发模式另用 `%APPDATA%\本机资源管理器Dev`，默认不会与安装版混用。
 - **再次打包覆盖安装**：保持 `package.json` 的 `appId`（`io.github.localresourceconsole.app`）、`productName`（本机资源管理器）与 `nsis.guid` 不随意更换；把新版安装包覆盖安装到原安装目录即可。electron-builder 的升级流程会用同一 GUID 找到旧版本并以 `--updated` 静默卸载旧程序，只替换安装目录内文件，不删除、不迁移也不重置 `userData`。`nsis.deleteAppDataOnUninstall` 显式保持 `false`，即卸载程序也不清理这些数据。
-- **升级后继续使用**：项目 id 与资源目录在添加时一次性保存，索引按项目 id 存放并记录资源文件大小/修改时间；只要资源目录及其中的文件没有被移动，覆盖安装后的新版本继续识别已有项目，标签与向量索引保持有效，可直接查看、检索并继续增量更新。若移动了资源目录，需要在新版中重新指定并重建索引。安装包内置嵌入与语义查询脚本（`tools/embed_index.py`、`tools/semantic_query.py`）以及 Agent/CLI 脚本，但不附带 Python 运行时与嵌入模型本身；本机需继续可用相同的 `LRC_PYTHON` 与模型目录设置（或重新在「项目设置 → 嵌入模型」中指定）。
+- **升级后继续使用**：项目 id 与资源目录在添加时一次性保存，索引按项目 id 存放并记录资源文件大小/修改时间；只要资源目录及其中的文件没有被移动，覆盖安装后的新版本继续识别已有项目，标签与向量索引保持有效，可直接查看、检索并继续增量更新。若移动了资源目录，需要在新版中重新指定并重建索引。安装包内置嵌入与语义查询脚本（`tools/embed_index.py`、`tools/semantic_query.py`）、美术缩略图脚本 `tools/artwork_preview.py` 与随项目复制的 Ghostscript 运行库（`tools/ghostscript/win32-x64`，约 35 MB，随 `extraResources` 带入）以及 Agent/CLI 脚本，但不附带 Python 运行时、Pillow 与嵌入模型本身；本机需继续可用相同的 `LRC_PYTHON`（含 Pillow）与模型目录设置（或重新在「项目设置 → 嵌入模型」中指定）。预览缓存同样位于 `userData/cache/artwork-preview`，不随安装目录覆盖。
 
 ## 隐私与数据边界
 
@@ -120,6 +122,9 @@ npm run dist    # 构建并输出 release\LocalResourceConsole-Setup-<version>.e
 | `LRC_AUTO_INDEX_RETRY_MS` | 自动更新失败后的重试冷却（毫秒） | 默认 `60000`；设置/模型路径或待更新签名变化时会重置冷却，可用正数覆盖。 |
 | `LRC_SEMANTIC_IDLE_MS` | 语义查询文本模型空闲自动卸载时间（毫秒） | 默认 `120000`（120 秒）；设为 `0` 关闭自动卸载；卸载后下次查询会重新加载模型。 |
 | `LRC_BACKUP_KEEP_PER_KIND` | 每类关键配置保留的备份份数 | 默认 `20`；可用 `1–200` 的整数覆盖，只影响之后写盘时的滚动清理。 |
+| `LRC_ARTWORK_PREVIEW_MAX` | 设计稿缩略图最长边像素 | 默认 `768`；可用 `256–1536` 的整数覆盖，会影响新生成预览的缓存键。 |
+| `LRC_ARTWORK_PREVIEW_TIMEOUT_MS` | 单个缩略图生成超时（毫秒） | 默认 `45000`；可用 `5000–120000` 的整数覆盖，超时只影响该文件并回退原有缩略图/占位。 |
+| `LRC_ARTWORK_GS_DLL` | 可选：覆盖随包 `libgs-10.dll` 路径 | 仅排障/验收使用；默认只加载项目自带的 `tools/ghostscript/win32-x64/libgs-10.dll`，不引用 GIMP 安装目录或链接。 |
 | `LRC_WORKFLOW_SRC` | 工作流分类工具的默认源目录 | 仅由 `tools/classify_workflows.py` 读取；命令行 `--src` 优先。 |
 
 ## 可用脚本

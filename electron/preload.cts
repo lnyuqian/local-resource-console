@@ -11,7 +11,8 @@ contextBridge.exposeInMainWorld('api', {
   listProjectAssets: (projectId: string) => ipcRenderer.invoke('assets:list-project', projectId),
   listFolderAssets: (projectId: string, folderPath: string) =>
     ipcRenderer.invoke('assets:list-folder', projectId, folderPath),
-  getAssetThumbnail: (filePath: string) => ipcRenderer.invoke('assets:thumbnail', filePath),
+  getAssetThumbnail: (filePath: string, options?: { artworkPreview?: boolean }) =>
+    ipcRenderer.invoke('assets:thumbnail', filePath, options && options.artworkPreview === true ? { artworkPreview: true } : undefined),
   openAssetPath: (filePath: string) => ipcRenderer.invoke('assets:open-file', filePath),
   probeProject: (projectId: string) => ipcRenderer.invoke('supervisor:probe', projectId),
   supervisorAction: (projectId: string, action: 'start' | 'stop') =>
