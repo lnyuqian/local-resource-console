@@ -6269,7 +6269,7 @@ function handleClick(e: MouseEvent): void {
     }
   } else if (action === 'menu') {
     const menuName = actionEl.dataset.menu ?? '';
-    if (menuName === '图片' || menuName === '视频') {
+    if (menuName === '图片' || menuName === '视频' || menuName === '编辑') {
       openAppMenu(menuName, actionEl);
     } else {
       closeAppMenu();
@@ -6308,6 +6308,9 @@ interface MenuItemDef {
 }
 
 const MENU_ITEMS: Record<string, MenuItemDef[]> = {
+  编辑: [
+    { action: 'toggle-auto-launch', label: '开机启动', shortcut: '' },
+  ],
   图片: [
     { action: 'favorite', label: '收藏 / 取消收藏', shortcut: '小键盘 1' },
     { action: 'select', label: '选中 / 取消选中', shortcut: '小键盘 2' },
@@ -6337,14 +6340,22 @@ function openAppMenu(name: string, btn: HTMLElement): void {
     closeAppMenu();
     return;
   }
-  dd.innerHTML = items
-    .map((it) => `<button class="menu-item" type="button" role="menuitem" data-menu-action="${esc(it.action)}"><span>${esc(it.label)}</span><kbd>${esc(it.shortcut)}</kbd></button>`)
-    .join('');
+  if (name === '编辑') {
+    // 编辑菜单目前只有「开机启动」一项：复选样式，勾选状态在打开后向主进程读取。
+    dd.innerHTML = items
+      .map((it) => `<button class="menu-item" type="button" role="menuitemcheckbox" aria-checked="false" data-menu-action="${esc(it.action)}"><span>${esc(it.label)}</span><span class="menu-check" aria-hidden="true">✓</span></button>`)
+      .join('');
+  } else {
+    dd.innerHTML = items
+      .map((it) => `<button class="menu-item" type="button" role="menuitem" data-menu-action="${esc(it.action)}"><span>${esc(it.label)}</span><kbd>${esc(it.shortcut)}</kbd></button>`)
+      .join('');
+  }
   const r = btn.getBoundingClientRect();
   dd.style.left = `${Math.round(r.left)}px`;
   dd.style.top = `${Math.round(r.bottom + 2)}px`;
   dd.hidden = false;
   openMenuName = name;
+  if (name === '编辑') void refreshAutoLaunchMenu();
 }
 
 function closeAppMenu(): void {
@@ -6353,7 +6364,62 @@ function closeAppMenu(): void {
   openMenuName = null;
 }
 
+let autoLaunchBusy = false;
+
+/** 把主进程读到的开机启动状态画到编辑菜单项上（支持/失败提示放在 title）。 */
+function applyAutoLaunchMenuStatus(status: AutoLaunchStatus): void {
+  const item = document.querySelector<HTMLButtonElement>('#menuDropdown [data-menu-action="toggle-auto-launch"]');
+  if (!item) return;
+  item.setAttribute('aria-checked', status.enabled ? 'true' : 'false');
+  item.classList.toggle('on', status.enabled);
+  item.disabled = !status.ok || !status.supported || autoLaunchBusy;
+  item.title = status.message || (status.enabled ? '已开启：登录 Windows 后自动启动本软件，点击关闭' : '已关闭：点击开启登录后自动启动');
+}
+
+async function refreshAutoLaunchMenu(): Promise<void> {
+  if (!window.api.getAutoLaunch) {
+    applyAutoLaunchMenuStatus({ ok: false, supported: false, enabled: false, registered: false, executable: '', args: [], name: '', message: '当前版本不支持在界面设置开机启动' });
+    return;
+  }
+  try {
+    const status = await window.api.getAutoLaunch();
+    if (openMenuName === '编辑') applyAutoLaunchMenuStatus(status);
+  } catch (err) {
+    if (openMenuName === '编辑') {
+      applyAutoLaunchMenuStatus({ ok: false, supported: false, enabled: false, registered: false, executable: '', args: [], name: '', message: `读取开机启动设置失败：${err instanceof Error ? err.message : String(err)}` });
+    }
+  }
+}
+
+async function toggleAutoLaunch(): Promise<void> {
+  if (autoLaunchBusy) return;
+  if (!window.api.getAutoLaunch || !window.api.setAutoLaunch) {
+    toast('当前版本不支持在界面设置开机启动');
+    return;
+  }
+  autoLaunchBusy = true;
+  try {
+    // 每次切换前重新读系统真实状态，避免使用过期勾选值。
+    const before = await window.api.getAutoLaunch();
+    if (!before.ok || !before.supported) {
+      toast(before.message || '当前系统暂不支持在此设置开机启动');
+      return;
+    }
+    const after = await window.api.setAutoLaunch(!before.enabled);
+    if (after.ok) toast(after.enabled ? '已开启开机启动' : '已关闭开机启动');
+    else toast(after.message || '设置开机启动失败');
+  } catch (err) {
+    toast(`设置开机启动失败：${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    autoLaunchBusy = false;
+  }
+}
+
 function runMenuAction(action: string): void {
+  if (action === 'toggle-auto-launch') {
+    void toggleAutoLaunch();
+    return;
+  }
   if (action === 'favorite' || action === 'select') {
     const target = getShortcutTarget();
     if (!target || !target.path) {

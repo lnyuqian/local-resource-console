@@ -451,9 +451,22 @@ declare global {
     checkedAt: string;
   }
 
+  interface AutoLaunchStatus {
+    ok: boolean;
+    supported: boolean;
+    enabled: boolean;
+    registered: boolean;
+    executable: string;
+    args: string[];
+    name: string;
+    message?: string;
+  }
+
   interface Window {
     api: {
       getAppInfo: () => Promise<AppInfo>;
+      getAutoLaunch?: () => Promise<AutoLaunchStatus>;
+      setAutoLaunch?: (enabled: boolean) => Promise<AutoLaunchStatus>;
       copyText: (text: string) => Promise<boolean>;
       minimizeWindow: () => Promise<void>;
       toggleMaximizeWindow: () => Promise<boolean>;

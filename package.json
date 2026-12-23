@@ -1,7 +1,7 @@
 {
   "name": "local-resource-console",
   "productName": "本机资源管理器",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "本机资源管理器 · 可配置的本地 AI 工作流与媒体资源控制台",
   "author": "Local Resource Console contributors",
   "license": "MIT",
@@ -49,6 +49,7 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "本机资源管理器",
@@ -66,6 +67,10 @@
       {
         "from": "tools/embed_index.py",
         "to": "tools/embed_index.py"
+      },
+      {
+        "from": "tools/semantic_query.py",
+        "to": "tools/semantic_query.py"
       },
       {
         "from": "data/media-taxonomy.json",

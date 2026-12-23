@@ -32,6 +32,7 @@ import { invalidateProjectConfigCache, projectConfigFilePath, restoreProjectFrom
 import { backupBeforeWrite, getTrashEntry, listBackupVersions, listTrashEntries, readBackupText, removeTrashEntry } from './safety.cjs';
 import { computeIndexTrust } from './index-trust.cjs';
 import { setViewState } from './view-state.cjs';
+import { getAutoLaunchStatus, setAutoLaunch } from './auto-launch.cjs';
 
 const APP_NAME = '本机资源管理器';
 const isSmoke = process.argv.includes('--smoke');
@@ -73,7 +74,14 @@ if (isSmoke) {
     /* 创建失败时退回 Electron 默认目录 */
   }
 } else if (userDataOverride) {
-  try { app.setPath('userData', path.resolve(userDataOverride)); } catch { /* ignore invalid override */ }
+  try {
+    const resolvedUserData = path.resolve(userDataOverride);
+    // app.setPath 要求目录已存在；先建目录，避免无效覆盖被静默吞掉后回落到真实用户目录。
+    fs.mkdirSync(resolvedUserData, { recursive: true });
+    app.setPath('userData', resolvedUserData);
+  } catch (err) {
+    console.error(`[SYS] LRC_USER_DATA 无效，回退默认用户目录：${String(err)}`);
+  }
 }
 app.setName(isDev ? `${APP_NAME}Dev` : APP_NAME);
 
@@ -234,6 +242,16 @@ ipcMain.handle('app:get-info', () => ({
   packaged: app.isPackaged,
   dev: isDev,
 }));
+
+/* ---- 编辑菜单：开机启动（只操作当前用户登录启动项；冒烟/测试不碰注册表） ---- */
+ipcMain.handle('app:get-auto-launch', () => {
+  if (isSmoke) return { ok: true, supported: false, enabled: false, registered: false, executable: '', args: [], name: app.getName() };
+  return getAutoLaunchStatus();
+});
+ipcMain.handle('app:set-auto-launch', (_event, enabled: unknown) => {
+  if (isSmoke) return { ok: false, supported: false, enabled: false, registered: false, executable: '', args: [], name: app.getName(), message: '冒烟模式不读写系统启动项' };
+  return setAutoLaunch(enabled === true);
+});
 
 ipcMain.handle('clipboard:write', (_event, text: unknown) => {
   clipboard.writeText(String(text ?? ''));
