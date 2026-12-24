@@ -34,6 +34,11 @@ interface ProjectAssets {
   message?: string;
 }
 
+interface FolderContents {
+  folders: AssetFolder[];
+  files: MediaFile[];
+}
+
 interface FileThumbnailResult {
   ok: boolean;
   dataUrl?: string;
@@ -45,6 +50,28 @@ interface FileThumbnailResult {
 
 interface OpenAssetResult {
   ok: boolean;
+  message?: string;
+}
+
+type TextFileEncoding = 'utf-8' | 'utf-8-bom' | 'utf-16le' | 'utf-16be' | 'gb18030';
+
+interface TextFileResult {
+  ok: boolean;
+  path?: string;
+  name?: string;
+  content?: string;
+  encoding?: TextFileEncoding;
+  size?: number;
+  mtimeMs?: number;
+  message?: string;
+}
+
+interface TextFileSaveResult {
+  ok: boolean;
+  encoding?: TextFileEncoding;
+  convertedFrom?: TextFileEncoding;
+  size?: number;
+  mtimeMs?: number;
   message?: string;
 }
 
@@ -476,8 +503,11 @@ declare global {
       closeWindow: () => Promise<void>;
       listProjectAssets: (projectId: string) => Promise<ProjectAssets>;
       listFolderAssets: (projectId: string, folderPath: string) => Promise<MediaFile[]>;
+      listFolderContents?: (projectId: string, folderPath: string) => Promise<FolderContents>;
       getAssetThumbnail: (filePath: string, options?: { artworkPreview?: boolean }) => Promise<FileThumbnailResult>;
       openAssetPath: (filePath: string) => Promise<OpenAssetResult>;
+      readTextFile?: (filePath: string) => Promise<TextFileResult>;
+      saveTextFile?: (filePath: string, content: string) => Promise<TextFileSaveResult>;
       probeProject: (projectId: string) => Promise<ProbeResult>;
       supervisorAction: (projectId: string, action: 'start' | 'stop') => Promise<SupervisorResult>;
       embedStart: () => Promise<EmbedResult>;

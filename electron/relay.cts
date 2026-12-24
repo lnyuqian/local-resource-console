@@ -13,7 +13,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { spawn, type ChildProcess } from 'child_process';
 import { app, shell } from 'electron';
-import { getConfiguredRoots } from './assets.cjs';
+import { getConfiguredRoots, resolveLocalFileTarget } from './assets.cjs';
 import { backupBeforeWrite, pushTrashEntry, removeTrashEntry, type TrashEntry } from './safety.cjs';
 
 /** 一个可配置的外部接力工具。 */
@@ -299,7 +299,13 @@ function collectValidResourcePaths(rawPaths: unknown): string[] {
       continue;
     }
     seen.add(key);
-    valid.push(abs);
+    // 校验通过后把库内 .lnk 换成真实素材路径，供外部工具/资源管理器/默认应用使用。
+    let resolved = abs;
+    try {
+      const target = path.resolve(resolveLocalFileTarget(abs));
+      if (fs.statSync(target).isFile()) resolved = target;
+    } catch { /* 保留原路径，后续打开会返回失败信息 */ }
+    valid.push(resolved);
   }
   return valid;
 }

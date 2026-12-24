@@ -707,3 +707,34 @@
   .options-filter-btn svg { flex: none; }
   .options-filter-btn > svg:first-child { width: 13px; height: 13px; stroke: currentColor; fill: none; stroke-width: 1.5; }
   .options-filter-btn > svg:last-child { width: 10px; height: 10px; stroke: currentColor; fill: none; stroke-width: 1.5; opacity: .8; }
+
+  /* ===== 2026-12-24: 左侧「筛选」右边的文本文档页签（.txt / .md 复制全文或段落、编辑并保存） ===== */
+  .filters-top-tabs { padding-right: 2px; overflow: hidden; }
+  .filters-top-tabs > .dock-tab { flex: none; padding-left: 8px; padding-right: 6px; }
+  .doc-tabs { display: flex; align-items: stretch; flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .doc-tabs::-webkit-scrollbar { display: none; }
+  .doc-tab { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 128px; height: 28px; color: var(--ph-soft); }
+  .doc-tab:hover { color: var(--ph-text); background: rgba(255,255,255,.04); }
+  .doc-tab.active { background: var(--ph-panel); color: var(--ph-text); border-radius: 0; }
+  .doc-tab-main { min-width: 0; max-width: 100px; height: 28px; padding: 5px 2px 5px 7px; border: 0; background: transparent; color: inherit; font-size: 12px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .doc-tab.active .doc-tab-main { font-weight: 500; }
+  .doc-tab.dirty .doc-tab-main::after { content: " ●"; font-size: 8px; color: var(--ph-warning-text); vertical-align: 1px; }
+  .doc-tab-close { flex: none; width: 17px; height: 20px; margin-right: 2px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ph-soft); font-size: 13px; line-height: 18px; display: inline-flex; align-items: center; justify-content: center; }
+  .doc-tab-close:hover { background: var(--ph-control-hover); color: var(--ph-text); }
+  .doc-tab-main:focus-visible, .doc-tab-close:focus-visible, .doc-btn:focus-visible, .doc-text:focus-visible { outline: none; box-shadow: var(--ph-focus-ring); }
+  .doc-panel { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 5px; padding: 6px 6px 5px; }
+  .doc-panel[hidden], .filters-top[hidden] { display: none !important; }
+  .doc-toolbar { flex: none; display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+  .doc-btn { flex: 1 1 auto; height: 24px; padding: 0 5px; border: 1px solid var(--ph-hairline); border-radius: 6px; background: var(--ph-raise), var(--ph-control); color: var(--ph-text); font-size: 10.5px; line-height: 1; white-space: nowrap; box-shadow: var(--ph-depth-inline); }
+  .doc-btn:hover:not(:disabled) { background: var(--ph-control-hover); }
+  .doc-btn.primary { flex: 0 0 auto; padding: 0 9px; background: var(--ph-accent); color: var(--ph-on-accent); border-color: transparent; font-weight: 600; }
+  .doc-btn.primary:hover:not(:disabled) { background: var(--ph-accent-bright); }
+  .doc-btn:disabled { opacity: .45; cursor: default; }
+  .doc-status { flex: none; min-height: 15px; font-size: 10px; line-height: 1.45; color: var(--ph-soft); overflow-wrap: anywhere; word-break: break-word; }
+  .doc-status.dirty { color: var(--ph-warning-text); }
+  .doc-status.error { color: #ffb3c0; }
+  .doc-text { flex: 1 1 0; min-height: 0; width: 100%; resize: none; border: 0; border-radius: 7px; padding: 7px 8px; background: var(--ph-sunken); color: var(--ph-text); font-family: var(--font-mono); font-size: 11.5px; line-height: 1.6; box-shadow: inset 0 1px 2px rgba(0,0,0,.25), inset 0 0 0 1px var(--ph-stroke); outline: none; tab-size: 2; }
+  .doc-text[hidden] { display: none; }
+  .doc-text:focus { box-shadow: inset 0 1px 2px rgba(0,0,0,.25), 0 0 0 1px var(--ph-accent); }
+  .doc-text:disabled { color: var(--ph-muted); opacity: .75; }
+  .doc-text::placeholder { color: var(--ph-soft); }

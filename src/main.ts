@@ -122,6 +122,33 @@ interface ProjectAssets {
   message?: string;
 }
 
+interface FolderContents {
+  folders: AssetFolder[];
+  files: MediaFile[];
+}
+
+type TextFileEncoding = 'utf-8' | 'utf-8-bom' | 'utf-16le' | 'utf-16be' | 'gb18030';
+
+interface TextFileResult {
+  ok: boolean;
+  path?: string;
+  name?: string;
+  content?: string;
+  encoding?: TextFileEncoding;
+  size?: number;
+  mtimeMs?: number;
+  message?: string;
+}
+
+interface TextFileSaveResult {
+  ok: boolean;
+  encoding?: TextFileEncoding;
+  convertedFrom?: TextFileEncoding;
+  size?: number;
+  mtimeMs?: number;
+  message?: string;
+}
+
 interface EmbedStatus {
   state: 'idle' | 'running' | 'paused' | 'done' | 'error';
   indexed: number;
@@ -462,8 +489,11 @@ interface SupervisorResult {
 interface RendererApi {
   listProjectAssets(projectId: string): Promise<ProjectAssets>;
   listFolderAssets(projectId: string, folderPath: string): Promise<MediaFile[]>;
+  listFolderContents?(projectId: string, folderPath: string): Promise<FolderContents>;
   getAssetThumbnail?(filePath: string, options?: { artworkPreview?: boolean }): Promise<{ ok: boolean; dataUrl?: string; width?: number; height?: number; source?: string; message?: string }>;
   openAssetPath?(filePath: string): Promise<{ ok: boolean; message?: string }>;
+  readTextFile?(filePath: string): Promise<TextFileResult>;
+  saveTextFile?(filePath: string, content: string): Promise<TextFileSaveResult>;
   probeProject(projectId: string): Promise<ProbeResult>;
   supervisorAction(projectId: string, action: 'start' | 'stop'): Promise<SupervisorResult>;
   embedStatus(): Promise<EmbedStatus>;
@@ -528,6 +558,27 @@ const MAX_ARTWORK_ZOOM_LIMIT_MB = 4096;
 const ZOOM_IDLE_DEFAULT_MS = 5 * 60 * 1000;
 const ARTWORK_ZOOM_VIDEO_EXTS = new Set(['MP4', 'MKV']);
 
+/**
+ * 左侧「筛选」右边的文档页签（.txt / .md）。
+ * 内容在渲染端内存中保留未保存编辑；保存写回原路径（快捷方式写到目标文件）。
+ */
+interface DocTab {
+  id: string;
+  /** 资源卡上的路径（.lnk 快捷方式仍是 .lnk，供主进程重新定位目标） */
+  path: string;
+  /** 显示名：实际目标文件名 */
+  name: string;
+  content: string;
+  savedContent: string;
+  /** 原文件换行风格：编辑区统一为 LF，保存时按原文件恢复（CRLF 文件不产生整篇换行 diff）。 */
+  eol: '\n' | '\r\n';
+  encoding: TextFileEncoding;
+  loading: boolean;
+  saving: boolean;
+  error: string;
+  message: string;
+}
+
 const state = {
   project: '' as string,
   wfProject: '' as string,
@@ -582,6 +633,11 @@ const state = {
   assetsPending: {} as Partial<Record<string, Promise<ProjectAssets>>>,
   currentFolder: {} as Partial<Record<string, string>>,
   folderName: {} as Partial<Record<string, string>>,
+  /** 已展开子文件夹的直属子目录缓存：key = `${pid}\n${folderPath.toLowerCase()}` */
+  folderChildren: {} as Record<string, AssetFolder[]>,
+  docTabs: [] as DocTab[],
+  activeDocId: null as string | null,
+  docSeq: 0,
   currentFiles: [] as MediaFile[],
   filesLoading: false,
   filesMessage: '',
@@ -706,8 +762,9 @@ function appTemplate(): string {
         <button class="collapsed-bar col3-bar" type="button" data-action="toggle-col3" title="展开筛选面板" aria-label="展开筛选面板"><span class="collapsed-arrow" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span><span class="collapsed-icon" aria-hidden="true">${ICON_FOLDER}</span></button>
         <div class="filters-body" id="filtersBody">
           <section class="filters-panel filters-top-panel" id="filtersTopPanel" aria-label="筛选面板">
-            <div class="dock-tabs filters-top-tabs">
-              <button class="dock-tab active" type="button">筛选</button>
+            <div class="dock-tabs filters-top-tabs" id="filtersTopTabs">
+              <button class="dock-tab active" type="button" role="tab" id="filtersTabBtn" data-action="filters-tab" aria-selected="true" title="筛选与文件夹">筛选</button>
+              <span class="doc-tabs" id="docTabs" role="tablist" aria-label="已打开文档"></span>
               <span class="dock-tools">
                 <button class="icon-btn" type="button" title="折叠" aria-label="折叠" data-action="collapse-filters"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
               </span>
@@ -717,6 +774,16 @@ function appTemplate(): string {
               <div class="group-label folder-head" id="folderHead"><span>文件夹</span></div>
               <div class="folder-list" id="folderList"><div class="wf-empty">加载中…</div></div>
             </div>
+          </div>
+          </div>
+          <div class="doc-panel" id="docPanel" hidden>
+            <div class="doc-toolbar">
+              <button class="doc-btn" type="button" data-action="doc-copy-all" title="复制当前文档的全部内容">复制全文</button>
+              <button class="doc-btn" type="button" data-action="doc-copy-para" title="有选中内容时复制选中部分；否则复制光标所在段落">复制段落</button>
+              <button class="doc-btn primary" type="button" data-action="doc-save" id="docSaveBtn" title="保存到原文件（Ctrl+S）">保存</button>
+            </div>
+            <div class="doc-status" id="docStatus" role="status" aria-live="polite"></div>
+            <textarea class="doc-text" id="docText" spellcheck="false" autocomplete="off" wrap="soft" aria-label="文档内容"></textarea>
           </div>
           </section>
 
@@ -3975,6 +4042,18 @@ function currentFolderPath(pid: string): string {
   return state.currentFolder[pid] ?? '';
 }
 
+function folderChildrenKey(pid: string, folderPath: string): string {
+  return `${pid}\n${folderPath.replace(/[\\/]+$/, '').toLowerCase()}`;
+}
+
+/** selected 是否就是 folderPath 或位于其更深层（Windows 路径大小写不敏感）。 */
+function folderOnSelectedBranch(folderPath: string, selected: string): boolean {
+  const f = folderPath.replace(/[\\/]+$/, '').toLowerCase();
+  const s = selected.replace(/[\\/]+$/, '').toLowerCase();
+  if (!f || !s) return false;
+  return s === f || s.startsWith(`${f}\\`) || s.startsWith(`${f}/`);
+}
+
 const MEDIA_TIME_LIMITS: Record<string, number> = {
   '今天': 24 * 60 * 60 * 1000,
   '3天内': 3 * 24 * 60 * 60 * 1000,
@@ -4143,9 +4222,18 @@ function renderFolders(): void {
   const rootCount = (assets.files ?? []).filter(isMediaKind).length;
   const parts: string[] = [];
   parts.push(`<button class="folder${selected === '' ? ' sel' : ''}" type="button" title="根目录" data-folder="" data-folder-name="根目录">${ICON_FOLDER}<span class="fname">根目录</span><span class="fnum">${rootCount} 项</span></button>`);
-  for (const f of assets.folders ?? []) {
-    parts.push(`<button class="folder${selected === f.path ? ' sel' : ''}" type="button" title="${esc(f.path)}" data-folder="${esc(f.path)}" data-folder-name="${esc(f.name)}">${ICON_FOLDER}<span class="fname">${esc(f.name)}</span><span class="fnum">${esc(formatFolderTime(f.mtime))}</span></button>`);
-  }
+  // 目录树：根目录的直属子文件夹常驻；选中分支上的各级子文件夹按需展开（缓存自后端 listFolderContents）。
+  const renderBranch = (folders: AssetFolder[], depth: number): void => {
+    for (const f of folders) {
+      const indent = depth > 0 ? ` style="padding-left:${6 + depth * 14}px"` : '';
+      parts.push(`<button class="folder${selected === f.path ? ' sel' : ''}" type="button" title="${esc(f.path)}" data-folder="${esc(f.path)}" data-folder-name="${esc(f.name)}" data-depth="${depth}"${indent}>${ICON_FOLDER}<span class="fname">${esc(f.name)}</span><span class="fnum">${esc(formatFolderTime(f.mtime))}</span></button>`);
+      if (folderOnSelectedBranch(f.path, selected)) {
+        const children = state.folderChildren[folderChildrenKey(pid, f.path)];
+        if (Array.isArray(children) && children.length > 0) renderBranch(children, depth + 1);
+      }
+    }
+  };
+  renderBranch(assets.folders ?? [], 0);
   if (assets.message) parts.push(`<div class="wf-empty">${esc(assets.message)}</div>`);
   el.innerHTML = parts.join('');
 }
@@ -4239,7 +4327,16 @@ async function loadCurrentFolderFiles(pid: string): Promise<void> {
   if (state.project === pid) { renderMasonry(); }
   const api = getApi();
   let files: MediaFile[] = [];
-  if (api && typeof api.listFolderAssets === 'function') {
+  let folders: AssetFolder[] | null = null;
+  if (api && typeof api.listFolderContents === 'function') {
+    try {
+      const res = await api.listFolderContents(pid, folderPath);
+      files = Array.isArray(res?.files) ? res.files : [];
+      folders = Array.isArray(res?.folders) ? res.folders : [];
+    } catch {
+      state.filesMessage = '读取文件夹失败';
+    }
+  } else if (api && typeof api.listFolderAssets === 'function') {
     try {
       files = await api.listFolderAssets(pid, folderPath);
     } catch {
@@ -4250,7 +4347,9 @@ async function loadCurrentFolderFiles(pid: string): Promise<void> {
   }
   if (state.project !== pid || currentFolderPath(pid) !== folderPath || startToken !== projectLoadToken) return;
   state.filesLoading = false;
+  if (folders !== null) state.folderChildren[folderChildrenKey(pid, folderPath)] = folders;
   state.currentFiles = (files ?? []).filter(isMediaKind);
+  if (state.project === pid) renderFolders();
   renderMasonry();
 }
 
@@ -4260,7 +4359,7 @@ async function openProjectAssets(pid: string, force = false, token?: number): Pr
   if (token !== undefined && token !== projectLoadToken) return;
   if (!state.editingPath) renderFolderHead();
   const cur = currentFolderPath(pid);
-  if (cur !== '' && data && !(data.folders ?? []).some((f) => f.path === cur)) {
+  if (cur !== '' && data && !(data.folders ?? []).some((f) => f.path === cur || folderOnSelectedBranch(f.path, cur))) {
     state.currentFolder[pid] = '';
     state.folderName[pid] = '根目录';
   }
@@ -4414,12 +4513,13 @@ function assetCardHtml(file: MediaFile): string {
   const favLabel = fav ? '取消收藏' : '收藏';
   const ext = fileExt(file.name) || 'FILE';
   const artPreview = file.kind === 'design' && isArtworkPreviewFile(file.name);
+  const textDoc = file.kind === 'file' && isTextDocName(file.name);
   return `
-    <article class="card asset-card asset-${esc(file.kind)}${selected ? ' sel' : ''}${artPreview ? ' art-preview-card' : ''}" data-path="${esc(file.path)}" data-file="${esc(file.name)}" data-kind="${esc(file.kind)}" data-thumb-path="${esc(file.path)}" data-ext="${esc(ext)}" data-bytes="${Number(file.size) || 0}"${artPreview ? ' data-art-preview="1"' : ''} draggable="true" title="双击用系统默认应用打开">
+    <article class="card asset-card asset-${esc(file.kind)}${selected ? ' sel' : ''}${artPreview ? ' art-preview-card' : ''}" data-path="${esc(file.path)}" data-file="${esc(file.name)}" data-kind="${esc(file.kind)}" data-thumb-path="${esc(file.path)}" data-ext="${esc(ext)}" data-bytes="${Number(file.size) || 0}"${artPreview ? ' data-art-preview="1"' : ''}${textDoc ? ' data-text-doc="1"' : ''} draggable="true" title="${textDoc ? '点击在左侧页签中打开并编辑；右上角按钮用系统应用打开' : '双击用系统默认应用打开'}">
       <div class="thumb asset-thumb">
         <div class="asset-fallback" aria-hidden="true">
           <span class="asset-ext">${esc(ext)}</span>
-          <span class="asset-cat">${esc(assetKindLabel(file.kind))}</span>
+          <span class="asset-cat">${esc(textDoc ? '文本文档' : assetKindLabel(file.kind))}</span>
         </div>
         <img class="asset-thumb-img" alt="${esc(file.name)}" draggable="false" hidden>
         <button class="favorite${fav ? ' on' : ''}" type="button" title="${favLabel}" aria-label="${favLabel}">${ICON_STAR}</button>
@@ -5947,6 +6047,320 @@ function renderEmbedHealth(): void {
  * 事件绑定（全部委托，避免重复监听）
  * ============================================================ */
 
+/** 仅 .txt / .md（大小写不敏感）走左侧文档页签；其它素材保持原打开方式。 */
+function isTextDocName(nameOrPath: string): boolean {
+  return /\.(txt|md)$/i.test(String(nameOrPath ?? '').trim());
+}
+
+function docTabByPath(path: string): DocTab | undefined {
+  const key = path.toLowerCase();
+  return state.docTabs.find((t) => t.path.toLowerCase() === key);
+}
+
+function activeDocTab(): DocTab | undefined {
+  return state.activeDocId ? state.docTabs.find((t) => t.id === state.activeDocId) : undefined;
+}
+
+function docIsDirty(tab: DocTab): boolean {
+  return !tab.loading && !tab.error && tab.content !== tab.savedContent;
+}
+
+function docEncodingLabel(encoding: TextFileEncoding): string {
+  if (encoding === 'utf-8-bom') return 'UTF-8 BOM';
+  if (encoding === 'utf-16le' || encoding === 'utf-16be') return encoding.toUpperCase();
+  if (encoding === 'gb18030') return 'GB18030';
+  return 'UTF-8';
+}
+
+/** 页签条：只在「筛选」右边渲染已打开的文档，不重建筛选面板本身。 */
+function renderDocTabs(): void {
+  const filterBtn = document.getElementById('filtersTabBtn');
+  const noDoc = state.activeDocId === null || !activeDocTab();
+  if (filterBtn) {
+    filterBtn.classList.toggle('active', noDoc);
+    filterBtn.setAttribute('aria-selected', String(noDoc));
+  }
+  const wrap = document.getElementById('docTabs');
+  if (!wrap) return;
+  wrap.innerHTML = state.docTabs.map((t) => {
+    const active = t.id === state.activeDocId;
+    const dirty = docIsDirty(t);
+    return `<div class="doc-tab${active ? ' active' : ''}${dirty ? ' dirty' : ''}" role="presentation" data-doc-id="${esc(t.id)}">
+      <button class="doc-tab-main" type="button" role="tab" aria-selected="${active}" data-action="doc-tab-open" data-doc-id="${esc(t.id)}" title="${esc(t.name)}${dirty ? '（未保存）' : ''}">${esc(t.name)}</button>
+      <button class="doc-tab-close" type="button" data-action="doc-tab-close" data-doc-id="${esc(t.id)}" title="关闭 ${esc(t.name)}" aria-label="关闭 ${esc(t.name)}">×</button>
+    </div>`;
+  }).join('');
+  // 页签多到超出 240px 栏宽时，让当前激活的页签保持在可见区域（只做横向滚动）。
+  if (state.activeDocId) {
+    const activeEl = wrap.querySelector<HTMLElement>('.doc-tab.active');
+    if (activeEl) {
+      const r = activeEl.getBoundingClientRect();
+      const wr = wrap.getBoundingClientRect();
+      if (r.right > wr.right) wrap.scrollLeft += r.right - wr.right + 4;
+      else if (r.left < wr.left) wrap.scrollLeft -= wr.left - r.left + 4;
+    }
+  }
+}
+
+function renderDocStatus(): void {
+  const statusEl = document.getElementById('docStatus');
+  const saveBtn = document.getElementById('docSaveBtn') as HTMLButtonElement | null;
+  const text = document.getElementById('docText') as HTMLTextAreaElement | null;
+  const tab = activeDocTab();
+  if (!statusEl || !saveBtn || !text) return;
+  if (!tab) {
+    statusEl.textContent = '';
+    statusEl.className = 'doc-status';
+    return;
+  }
+  if (tab.loading) {
+    statusEl.textContent = '读取中…';
+    statusEl.className = 'doc-status';
+  } else if (tab.error) {
+    statusEl.textContent = tab.error;
+    statusEl.className = 'doc-status error';
+  } else {
+    const dirty = docIsDirty(tab);
+    const parts = [tab.saving ? '保存中…' : (dirty ? '未保存' : '已保存'), docEncodingLabel(tab.encoding), `${tab.content.length} 字`];
+    if (tab.message) parts.push(tab.message);
+    statusEl.textContent = parts.join(' · ');
+    statusEl.className = `doc-status${dirty ? ' dirty' : ''}${tab.saving ? ' saving' : ''}`;
+  }
+  saveBtn.disabled = tab.loading || tab.saving || !!tab.error || !docIsDirty(tab);
+  saveBtn.textContent = tab.saving ? '保存中…' : '保存';
+  text.disabled = tab.loading || tab.saving || !!tab.error;
+}
+
+/** 当前文档页签激活时隐藏筛选区、显示编辑器；切回「筛选」时编辑器状态保留在内存。 */
+function renderDocPanel(): void {
+  const filtersTop = document.getElementById('filtersTop');
+  const docPanel = document.getElementById('docPanel');
+  const text = document.getElementById('docText') as HTMLTextAreaElement | null;
+  const tab = activeDocTab();
+  if (!filtersTop || !docPanel || !text) return;
+  filtersTop.hidden = !!tab;
+  docPanel.hidden = !tab;
+  if (!tab) return;
+  const nextValue = tab.loading || tab.error ? '' : tab.content;
+  if (text.value !== nextValue) text.value = nextValue;
+  text.placeholder = tab.loading ? '正在读取文档…' : (tab.error ? '' : '输入文档内容…');
+  renderDocStatus();
+}
+
+function setActiveDocTab(id: string | null): void {
+  state.activeDocId = id && state.docTabs.some((t) => t.id === id) ? id : null;
+  renderDocTabs();
+  renderDocPanel();
+}
+
+async function loadDocTabContent(tab: DocTab, api: Partial<RendererApi>): Promise<void> {
+  if (!api || typeof api.readTextFile !== 'function') {
+    tab.loading = false;
+    tab.error = '未连接主进程，无法读取文档';
+    renderDocTabs();
+    if (state.activeDocId === tab.id) renderDocPanel();
+    return;
+  }
+  let res: TextFileResult | undefined;
+  try {
+    res = await api.readTextFile(tab.path);
+  } catch {
+    res = { ok: false, message: '读取文档失败' };
+  }
+  // 等待期间页签可能已被关闭：丢弃过期回包，不重建已关闭的页签。
+  if (!state.docTabs.some((t) => t.id === tab.id)) return;
+  tab.loading = false;
+  if (!res || !res.ok) {
+    tab.error = res?.message || '读取文档失败';
+    renderDocTabs();
+    if (state.activeDocId === tab.id) renderDocPanel();
+    toast(tab.error);
+    return;
+  }
+  const rawContent = typeof res.content === 'string' ? res.content : '';
+  tab.eol = rawContent.includes('\r\n') ? '\r\n' : '\n';
+  // textarea.value 会把 CRLF/CR 规范成 LF；页签内容同步按 LF 保存与比较未保存状态。
+  tab.content = rawContent.replace(/\r\n?/g, '\n');
+  tab.savedContent = tab.content;
+  tab.name = res.name || tab.name;
+  tab.encoding = res.encoding || 'utf-8';
+  tab.error = '';
+  tab.message = '';
+  renderDocTabs();
+  if (state.activeDocId === tab.id) renderDocPanel();
+}
+
+/** 左键点击 .txt / .md 卡片：在「筛选」右侧打开（或激活）同名页签；同一路径只保留一个页签。 */
+async function openTextDoc(path: string, nameHint?: string): Promise<void> {
+  if (!path) return;
+  const existing = docTabByPath(path);
+  if (existing) {
+    state.activeDocId = existing.id;
+    if (existing.error) {
+      // 上次读取失败（如文件暂时被占用/过大）：点击同一页签可重试。
+      existing.error = '';
+      existing.loading = true;
+      existing.message = '';
+      renderDocTabs();
+      renderDocPanel();
+      await loadDocTabContent(existing, getApi() ?? {});
+      return;
+    }
+    renderDocTabs();
+    renderDocPanel();
+    return;
+  }
+  const id = `doc-${++state.docSeq}`;
+  const fallbackName = nameHint || path.split(/[\\/]/).pop() || '文档';
+  const tab: DocTab = {
+    id,
+    path,
+    name: fallbackName,
+    content: '',
+    savedContent: '',
+    eol: '\n',
+    encoding: 'utf-8',
+    loading: true,
+    saving: false,
+    error: '',
+    message: '',
+  };
+  state.docTabs.push(tab);
+  state.activeDocId = id;
+  renderDocTabs();
+  renderDocPanel();
+  await loadDocTabContent(tab, getApi() ?? {});
+}
+
+function closeDocTab(id: string): void {
+  const idx = state.docTabs.findIndex((t) => t.id === id);
+  if (idx < 0) return;
+  const tab = state.docTabs[idx];
+  if (docIsDirty(tab) && !window.confirm(`「${tab.name}」有未保存的修改，确定关闭？`)) return;
+  state.docTabs.splice(idx, 1);
+  if (state.activeDocId === id) {
+    const next = state.docTabs[idx] ?? state.docTabs[idx - 1] ?? null;
+    state.activeDocId = next ? next.id : null;
+  }
+  renderDocTabs();
+  renderDocPanel();
+}
+
+/** 光标所在段落（空行分段）；选区内有内容时调用方优先复制选区。 */
+function paragraphAtCursor(text: string, pos: number): string {
+  const clamped = Math.max(0, Math.min(pos, text.length));
+  const ranges: Array<{ start: number; end: number }> = [];
+  const sep = /\r?\n[ \t]*\r?\n/g;
+  let start = 0;
+  let m: RegExpExecArray | null;
+  while ((m = sep.exec(text))) {
+    ranges.push({ start, end: m.index });
+    start = m.index + m[0].length;
+  }
+  ranges.push({ start, end: text.length });
+  const slice = (i: number): string => (i >= 0 && i < ranges.length ? text.slice(ranges[i].start, ranges[i].end).trim() : '');
+  const idx = ranges.findIndex((r) => clamped >= r.start && clamped <= r.end);
+  if (idx >= 0) {
+    const own = slice(idx);
+    if (own) return own;
+    for (let i = idx - 1; i >= 0; i -= 1) { const p = slice(i); if (p) return p; }
+    for (let i = idx + 1; i < ranges.length; i += 1) { const p = slice(i); if (p) return p; }
+    return '';
+  }
+  // 光标落在段落之间的空行上：优先取它前面最近的非空段落，其次取后面。
+  let prev = -1;
+  for (let i = 0; i < ranges.length; i += 1) {
+    if (ranges[i].end <= clamped) prev = i;
+    else break;
+  }
+  for (let i = prev; i >= 0; i -= 1) { const p = slice(i); if (p) return p; }
+  for (let i = prev + 1; i < ranges.length; i += 1) { const p = slice(i); if (p) return p; }
+  return '';
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  const api = getApi();
+  try {
+    if (api && typeof api.copyText === 'function') {
+      await api.copyText(text);
+      return true;
+    }
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* 剪贴板不可用由调用方 toast */ }
+  return false;
+}
+
+async function copyDocText(kind: 'all' | 'para'): Promise<void> {
+  const tab = activeDocTab();
+  if (!tab || tab.loading || tab.error) {
+    toast('文档尚未读取成功，无法复制');
+    return;
+  }
+  const textarea = document.getElementById('docText') as HTMLTextAreaElement | null;
+  const source = textarea ? textarea.value : tab.content;
+  let value = source;
+  let label = '全文';
+  if (kind === 'para') {
+    const selStart = textarea?.selectionStart ?? 0;
+    const selEnd = textarea?.selectionEnd ?? 0;
+    if (selEnd > selStart) {
+      value = source.slice(selStart, selEnd);
+      label = '选中内容';
+    } else {
+      value = paragraphAtCursor(source, selStart);
+      label = '当前段落';
+    }
+    if (!value || !value.trim()) {
+      toast('当前没有可复制的段落');
+      return;
+    }
+  }
+  const ok = await copyTextToClipboard(value);
+  toast(ok ? `已复制${label}` : '复制失败：剪贴板不可用');
+}
+
+async function saveActiveDoc(): Promise<void> {
+  const tab = activeDocTab();
+  if (!tab || tab.loading || tab.saving || tab.error) return;
+  if (!docIsDirty(tab)) {
+    toast('没有需要保存的修改');
+    return;
+  }
+  const api = getApi();
+  if (!api || typeof api.saveTextFile !== 'function') {
+    toast('未连接主进程，无法保存');
+    return;
+  }
+  const content = tab.content;
+  const wireContent = tab.eol === '\r\n' ? content.replace(/\n/g, '\r\n') : content;
+  tab.saving = true;
+  tab.message = '';
+  renderDocStatus();
+  let res: TextFileSaveResult | undefined;
+  try {
+    res = await api.saveTextFile(tab.path, wireContent);
+  } catch {
+    res = { ok: false, message: '保存失败' };
+  }
+  if (!state.docTabs.some((t) => t.id === tab.id)) return;
+  tab.saving = false;
+  if (!res || !res.ok) {
+    tab.message = res?.message || '保存失败';
+    if (state.activeDocId === tab.id) renderDocStatus();
+    toast(tab.message);
+    return;
+  }
+  tab.savedContent = content;
+  if (res.encoding) tab.encoding = res.encoding;
+  tab.message = res.message || '';
+  renderDocTabs();
+  if (state.activeDocId === tab.id) renderDocPanel();
+  toast(res.message || '已保存');
+}
+
 async function openAssetExternally(path: string): Promise<void> {
   if (!path) return;
   const api = getApi();
@@ -6385,6 +6799,13 @@ function handleClick(e: MouseEvent): void {
         void openAssetExternally(card.dataset.path ?? '');
         return;
       }
+      // .txt / .md：左键单击直接把内容打开到左侧「筛选」右边的同名页签，可复制与编辑保存。
+      if (kind === 'file' && isTextDocName(card.dataset.file ?? '')) {
+        e.preventDefault();
+        const file = findMediaByPath(card.dataset.path ?? '');
+        void openTextDoc(card.dataset.path ?? '', file?.name || card.dataset.file || undefined);
+        return;
+      }
       applySelection(card, e);
       return;
     }
@@ -6395,7 +6816,19 @@ function handleClick(e: MouseEvent): void {
   if (!actionEl) return;
   const action = actionEl.dataset.action ?? '';
 
-  if (action === 'open-ui') {
+  if (action === 'filters-tab') {
+    setActiveDocTab(null);
+  } else if (action === 'doc-tab-open') {
+    setActiveDocTab(actionEl.dataset.docId ?? null);
+  } else if (action === 'doc-tab-close') {
+    closeDocTab(actionEl.dataset.docId ?? '');
+  } else if (action === 'doc-copy-all') {
+    void copyDocText('all');
+  } else if (action === 'doc-copy-para') {
+    void copyDocText('para');
+  } else if (action === 'doc-save') {
+    void saveActiveDoc();
+  } else if (action === 'open-ui') {
     void openUiAction();
   } else if (action === 'logs') {
     const p = getProjectDef(state.wfProject);
@@ -6770,6 +7203,11 @@ function getShortcutTarget(): { path: string; kind: string; card: HTMLElement | 
 
 function handleKeydown(e: KeyboardEvent): void {
   const keyTarget = e.target instanceof HTMLElement ? e.target : null;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's' && keyTarget?.closest('#docPanel')) {
+    e.preventDefault();
+    void saveActiveDoc();
+    return;
+  }
   if (e.key === 'Tab' && isEmbedHealthModalOpen()) {
     // 环境体检弹窗内的焦点循环：Tab 只在本弹窗可用按钮之间移动。
     const modal = document.getElementById('embedHealthModal');
@@ -6923,6 +7361,8 @@ function init(): void {
   applyProjectConfig(defaultProjectConfigView(), false);
 
   root.innerHTML = appTemplate();
+  renderDocTabs();
+  renderDocPanel();
   document.getElementById('videoHoverPlayer')?.addEventListener('error', () => {
     if (!videoHoverCard) return;
     const src = document.getElementById('videoHoverPlayer')?.getAttribute('src') || '';
@@ -6969,6 +7409,22 @@ function init(): void {
       renderMasonry();
     });
   }
+  const docText = document.getElementById('docText') as HTMLTextAreaElement | null;
+  docText?.addEventListener('input', () => {
+    const tab = activeDocTab();
+    if (!tab || tab.loading || tab.error) return;
+    tab.content = docText.value;
+    tab.message = '';
+    renderDocStatus();
+    // 只更新当前页签的未保存标记，不重建页签条（避免打断输入法/选区/输入焦点）。
+    const tabEl = document.querySelector<HTMLElement>(`.doc-tab[data-doc-id="${tab.id}"]`);
+    if (tabEl) {
+      const dirty = docIsDirty(tab);
+      tabEl.classList.toggle('dirty', dirty);
+      const main = tabEl.querySelector<HTMLElement>('.doc-tab-main');
+      if (main) main.title = `${tab.name}${dirty ? '（未保存）' : ''}`;
+    }
+  });
 
   const tagDefGroup = document.getElementById('tagDefGroup') as HTMLSelectElement | null;
   if (tagDefGroup) {
@@ -7008,6 +7464,8 @@ function init(): void {
     const assetCard = target.closest<HTMLElement>('#masonry .card[data-kind="design"], #masonry .card[data-kind="model"], #masonry .card[data-kind="file"]');
     if (assetCard) {
       if (target.closest('.favorite, .pick, .asset-open')) return;
+      // .txt / .md 单击已在左侧页签打开；双击不再额外用系统应用打开。
+      if (assetCard.dataset.kind === 'file' && isTextDocName(assetCard.dataset.file ?? '')) return;
       e.preventDefault();
       lastActiveCard = assetCard;
       void openAssetExternally(assetCard.dataset.path ?? '');

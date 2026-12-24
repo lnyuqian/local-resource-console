@@ -2,7 +2,7 @@ import { app, nativeImage } from 'electron';
 import type { NativeImage, WebContents } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
-import { getConfiguredRoots } from './assets.cjs';
+import { getConfiguredRoots, resolveLocalFileTarget } from './assets.cjs';
 
 export interface DragStartResult {
   ok: boolean;
@@ -147,7 +147,16 @@ export function startFileDrag(sender: WebContents | null | undefined, rawInput: 
     if (!sender || sender.isDestroyed()) {
       return { ok: false, message: '窗口不可用，无法发起拖拽' };
     }
-    const { valid, rejected, truncated } = validateDragPaths(rawInput);
+    const { valid: validated, rejected, truncated } = validateDragPaths(rawInput);
+    // 库内 .lnk 拖到外部应用时拖真实素材文件，而不是快捷方式本身。
+    const valid = validated.map((filePath) => {
+      try {
+        const target = path.resolve(resolveLocalFileTarget(filePath));
+        return fs.statSync(target).isFile() ? target : filePath;
+      } catch {
+        return filePath;
+      }
+    });
     if (valid.length === 0) {
       return {
         ok: false,

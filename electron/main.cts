@@ -12,8 +12,11 @@ import {
   handleMediaRequest,
   listCustomResources,
   listFolderAssets,
+  listFolderContents,
   listProjectAssets,
   openAssetPath,
+  readTextFile,
+  saveTextFile,
   setProjectPath,
   updateProjectSettings,
   updateCustomResource,
@@ -280,9 +283,14 @@ ipcMain.handle('assets:thumbnail', (_event, filePath: unknown, options: unknown)
   return getFileThumbnail(filePath, opts ? { artworkPreview: opts.artworkPreview === true } : undefined);
 });
 ipcMain.handle('assets:open-file', (_event, filePath: unknown) => openAssetPath(filePath));
+ipcMain.handle('assets:read-text', (_event, filePath: unknown) => readTextFile(filePath));
+ipcMain.handle('assets:save-text', (_event, filePath: unknown, content: unknown) => saveTextFile(filePath, content));
 
 ipcMain.handle('assets:list-folder', (_event, projectId: unknown, folderPath: unknown) =>
   listFolderAssets(String(projectId ?? ''), String(folderPath ?? '')),
+);
+ipcMain.handle('assets:list-folder-contents', (_event, projectId: unknown, folderPath: unknown) =>
+  listFolderContents(String(projectId ?? ''), String(folderPath ?? '')),
 );
 
 ipcMain.handle('supervisor:probe', (_event, projectId: unknown) => probeProject(projectId));

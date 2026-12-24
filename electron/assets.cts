@@ -37,6 +37,11 @@ export interface ProjectAssets {
   message?: string;
 }
 
+export interface FolderContents {
+  folders: AssetFolder[];
+  files: MediaFile[];
+}
+
 export interface CustomResource {
   id: string;
   name: string;
@@ -265,6 +270,41 @@ function isIgnoredName(name: string): boolean {
   return lower === 'desktop.ini' || lower === 'thumbs.db';
 }
 
+/**
+ * .lnk 快捷方式目标缓存：Billfish 资源库里的素材入口是快捷方式，
+ * 按快捷方式自身 mtime 失效。只解析出目标路径，不改变卡片身份（path 仍是 .lnk）。
+ */
+const shortcutTargetCache = new Map<string, { mtimeMs: number; target: string }>();
+
+function resolveShortcutTarget(linkPath: string): string | null {
+  if (path.extname(linkPath).toLowerCase() !== '.lnk') return linkPath;
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(linkPath);
+  } catch {
+    return null;
+  }
+  const cacheKey = process.platform === 'win32' ? linkPath.toLowerCase() : linkPath;
+  const cached = shortcutTargetCache.get(cacheKey);
+  if (cached && cached.mtimeMs === st.mtimeMs) return cached.target;
+  try {
+    const details = shell.readShortcutLink(linkPath);
+    const rawTarget = typeof details.target === 'string' ? details.target.trim() : '';
+    if (!rawTarget) return null;
+    const target = path.resolve(rawTarget.replace(/^["']+|["']+$/g, '').trim());
+    shortcutTargetCache.set(cacheKey, { mtimeMs: st.mtimeMs, target });
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+/** 把 .lnk 解析为它指向的真实文件；普通路径原样返回。用于协议/缩略图/打开/拖拽/接力。 */
+export function resolveLocalFileTarget(filePath: string): string {
+  if (path.extname(filePath).toLowerCase() !== '.lnk') return filePath;
+  return resolveShortcutTarget(filePath) ?? filePath;
+}
+
 export function mediaKindFromName(name: string): MediaKind {
   return KIND_BY_EXT[path.extname(name).toLowerCase()] ?? 'other';
 }
@@ -329,21 +369,35 @@ async function listDirectMediaFiles(dir: string): Promise<MediaFile[]> {
     return [];
   }
   // 先用 dirent 类型与扩展名过滤，避免对目录、无关文件做无用的 stat。
-  const candidates: Array<{ de: fs.Dirent; kind: MediaKind }> = [];
+  const candidates: Array<{ de: fs.Dirent; kind: MediaKind; viaShortcut: boolean }> = [];
   for (const de of entries) {
     if (isIgnoredName(de.name)) continue;
     if (!de.isFile() && !de.isSymbolicLink()) continue;
+    const full = path.join(dir, de.name);
+    const isShortcut = de.isFile() && path.extname(de.name).toLowerCase() === '.lnk';
+    if (isShortcut) {
+      const target = resolveShortcutTarget(full);
+      if (!target) continue;
+      const shortcutKind = mediaKindFromName(target);
+      if (shortcutKind === 'other') continue;
+      candidates.push({ de, kind: shortcutKind, viaShortcut: true });
+      continue;
+    }
     const kind = mediaKindFromName(de.name);
     if (kind === 'other') continue;
-    candidates.push({ de, kind });
+    candidates.push({ de, kind, viaShortcut: false });
   }
-  await mapLimit(candidates, SCAN_CONCURRENCY, async ({ de, kind }) => {
+  await mapLimit(candidates, SCAN_CONCURRENCY, async ({ de, kind, viaShortcut }) => {
     const full = path.join(dir, de.name);
     try {
-      const st = await fs.promises.stat(full);
+      const target = viaShortcut ? resolveShortcutTarget(full) : null;
+      if (viaShortcut && !target) return;
+      const mediaPath = target ?? full;
+      const st = await fs.promises.stat(mediaPath);
       if (!st.isFile()) return;
       out.push({
-        name: de.name,
+        // 快捷方式卡片显示目标素材名；path 仍是库内 .lnk，收藏/选中/校验身份保持稳定。
+        name: viaShortcut && target ? path.basename(target) : de.name,
         path: full,
         url: buildMediaUrl(full),
         kind,
@@ -404,20 +458,30 @@ function isPathInside(child: string, root: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-export async function listFolderAssets(projectId: string, folderPath: string): Promise<MediaFile[]> {
+/**
+ * 列出任意已授权子文件夹的直属子文件夹与直属媒体文件（含 .lnk 解析）。
+ * 不存在、越界、不是目录时返回空集合，不抛异常。
+ */
+export async function listFolderContents(projectId: string, folderPath: string): Promise<FolderContents> {
+  const empty: FolderContents = { folders: [], files: [] };
   const pid = String(projectId ?? '');
   const root = rootForProject(pid);
-  if (!root || typeof folderPath !== 'string' || !folderPath) return [];
+  if (!root || typeof folderPath !== 'string' || !folderPath) return empty;
   try {
     const absRoot = path.resolve(root);
     const abs = path.resolve(folderPath);
-    if (!isPathInside(abs, absRoot)) return [];
+    if (!isPathInside(abs, absRoot)) return empty;
     const st = await fs.promises.stat(abs);
-    if (!st.isDirectory()) return [];
-    return await listDirectMediaFiles(abs);
+    if (!st.isDirectory()) return empty;
+    const [folders, files] = await Promise.all([listDirectFolders(abs), listDirectMediaFiles(abs)]);
+    return { folders, files };
   } catch {
-    return [];
+    return empty;
   }
+}
+
+export async function listFolderAssets(projectId: string, folderPath: string): Promise<MediaFile[]> {
+  return (await listFolderContents(projectId, folderPath)).files;
 }
 
 /* ============================================================
@@ -498,16 +562,19 @@ export async function handleMediaRequest(request: Request, allowedRoots: string[
     const allowed = allowedRoots.some((root) => root && isPathInside(abs, root));
     if (!allowed) return new Response('Not Found', { status: 404 });
 
+    // 允许库内 .lnk 指向的真实素材（仍要求快捷方式本身位于已授权根目录内）。
+    const mediaAbs = path.resolve(resolveLocalFileTarget(abs));
+
     let stat: fs.Stats;
     try {
-      stat = fs.statSync(abs);
+      stat = fs.statSync(mediaAbs);
     } catch {
       return new Response('Not Found', { status: 404 });
     }
     if (!stat.isFile()) return new Response('Not Found', { status: 404 });
 
     const size = stat.size;
-    const mime = mimeFromName(abs);
+    const mime = mimeFromName(mediaAbs);
     const headers = fileResponseHeaders(mime, size);
     const rangeHeader = request.headers.get('range');
     const range = parseRangeHeader(rangeHeader, size);
@@ -522,7 +589,7 @@ export async function handleMediaRequest(request: Request, allowedRoots: string[
     if (range === null) {
       if (size === 0) return new Response(null, { status: 200, headers });
       if (method === 'HEAD') return new Response(null, { status: 200, headers });
-      return new Response(streamBody(abs, 0, size - 1) as ConstructorParameters<typeof Response>[0], { status: 200, headers });
+      return new Response(streamBody(mediaAbs, 0, size - 1) as ConstructorParameters<typeof Response>[0], { status: 200, headers });
     }
 
     const chunkLen = range.end - range.start + 1;
@@ -532,7 +599,7 @@ export async function handleMediaRequest(request: Request, allowedRoots: string[
       'Content-Range': `bytes ${range.start}-${range.end}/${size}`,
     };
     if (method === 'HEAD') return new Response(null, { status: 206, headers: partialHeaders });
-    return new Response(streamBody(abs, range.start, range.end) as ConstructorParameters<typeof Response>[0], { status: 206, headers: partialHeaders });
+    return new Response(streamBody(mediaAbs, range.start, range.end) as ConstructorParameters<typeof Response>[0], { status: 206, headers: partialHeaders });
   } catch (err) {
     return new Response(`Internal Error: ${String(err)}`, { status: 500 });
   }
@@ -657,27 +724,204 @@ export async function getFileThumbnail(
 ): Promise<FileThumbnailResult> {
   const abs = resolveAllowedAssetPath(rawPath);
   if (!abs) return { ok: false, message: '文件不在资源目录内或不存在' };
-  const wantsArtwork = !!options && typeof options === 'object' && options.artworkPreview === true && isArtworkPreviewExt(abs);
+  const mediaAbs = path.resolve(resolveLocalFileTarget(abs));
+  try {
+    if (!fs.statSync(mediaAbs).isFile()) return { ok: false, message: '素材文件或快捷方式目标不存在' };
+  } catch {
+    return { ok: false, message: '素材文件或快捷方式目标不存在' };
+  }
+  const wantsArtwork = !!options && typeof options === 'object' && options.artworkPreview === true && isArtworkPreviewExt(mediaAbs);
   if (wantsArtwork) {
-    const artwork = await getArtworkPreview(abs);
+    const artwork = await getArtworkPreview(mediaAbs);
     if (artwork.ok && artwork.dataUrl) {
       return { ok: true, dataUrl: artwork.dataUrl, width: artwork.width, height: artwork.height, source: artwork.source };
     }
-    const shell = await getShellThumbnail(abs);
-    if (shell.ok) return { ...shell, message: artwork.message };
-    return { ok: false, message: artwork.message || shell.message };
+    const fallback = await getShellThumbnail(mediaAbs);
+    if (fallback.ok) return { ...fallback, message: artwork.message };
+    return { ok: false, message: artwork.message || fallback.message };
   }
-  return getShellThumbnail(abs);
+  return getShellThumbnail(mediaAbs);
 }
 
 export async function openAssetPath(rawPath: unknown): Promise<{ ok: boolean; message?: string }> {
   const abs = resolveAllowedAssetPath(rawPath);
   if (!abs) return { ok: false, message: '文件不在资源目录内或不存在' };
+  const mediaAbs = path.resolve(resolveLocalFileTarget(abs));
   try {
-    const err = await shell.openPath(abs);
+    if (!fs.statSync(mediaAbs).isFile()) return { ok: false, message: '快捷方式目标不存在或不是文件' };
+    const err = await shell.openPath(mediaAbs);
     if (err) return { ok: false, message: err };
     return { ok: true };
   } catch (err) {
     return { ok: false, message: `打开文件失败：${String(err).slice(0, 160)}` };
+  }
+}
+
+/* ============================================================
+ * 文本素材（.txt / .md）：在左侧「筛选」右边的页签内读取、复制、编辑并原子保存
+ * ============================================================ */
+
+export type TextFileEncoding = 'utf-8' | 'utf-8-bom' | 'utf-16le' | 'utf-16be' | 'gb18030';
+
+export interface TextFileResult {
+  ok: boolean;
+  /** 资源卡上的路径（快捷方式场景仍是 .lnk，回传保存时用来定位同一张卡） */
+  path?: string;
+  /** 实际目标文件名 */
+  name?: string;
+  content?: string;
+  encoding?: TextFileEncoding;
+  size?: number;
+  mtimeMs?: number;
+  message?: string;
+}
+
+export interface TextFileSaveResult {
+  ok: boolean;
+  encoding?: TextFileEncoding;
+  convertedFrom?: TextFileEncoding;
+  size?: number;
+  mtimeMs?: number;
+  message?: string;
+}
+
+/** 与自动预览上限区分：页签编辑器只接受普通文本，避免一次 IPC 把超大文件塞进 textarea。 */
+const TEXT_FILE_MAX_BYTES = 8 * 1024 * 1024;
+
+export function isEditableTextPath(filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  return ext === '.txt' || ext === '.md';
+}
+
+function resolveAllowedTextPath(
+  rawPath: unknown,
+): { ok: true; cardPath: string; targetPath: string } | { ok: false; message: string } {
+  const abs = resolveAllowedAssetPath(rawPath);
+  if (!abs) return { ok: false, message: '文件不在资源目录内或不存在' };
+  // 资源卡可能是库内 .lnk（快捷方式指向真实 .txt/.md）；读写都落在真实目标文件上。
+  const target = path.resolve(resolveLocalFileTarget(abs));
+  if (!isEditableTextPath(target)) return { ok: false, message: '仅支持在页签内打开 .txt / .md 文档' };
+  try {
+    const st = fs.statSync(target);
+    if (!st.isFile()) return { ok: false, message: '目标不是文件' };
+  } catch {
+    return { ok: false, message: '文件不存在或无法访问' };
+  }
+  return { ok: true, cardPath: abs, targetPath: target };
+}
+
+function decodeTextBuffer(buf: Buffer): { content: string; encoding: TextFileEncoding } {
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    return { content: buf.subarray(3).toString('utf8'), encoding: 'utf-8-bom' };
+  }
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return { content: buf.subarray(2).toString('utf16le'), encoding: 'utf-16le' };
+  }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const body = Buffer.from(buf.subarray(2));
+    for (let i = 0; i + 1 < body.length; i += 2) {
+      const t = body[i];
+      body[i] = body[i + 1];
+      body[i + 1] = t;
+    }
+    return { content: body.toString('utf16le'), encoding: 'utf-16be' };
+  }
+  try {
+    return { content: new TextDecoder('utf-8', { fatal: true }).decode(buf), encoding: 'utf-8' };
+  } catch {
+    try {
+      // 旧版 Windows 记事本常见的 ANSI / GBK 中文文本，读取时按 GB18030 解码。
+      return { content: new TextDecoder('gb18030').decode(buf), encoding: 'gb18030' };
+    } catch {
+      return { content: buf.toString('utf8'), encoding: 'utf-8' };
+    }
+  }
+}
+
+function encodeTextBuffer(content: string, encoding: TextFileEncoding): Buffer {
+  switch (encoding) {
+    case 'utf-8-bom':
+      return Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(content, 'utf8')]);
+    case 'utf-16le':
+      return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(content, 'utf16le')]);
+    case 'utf-16be': {
+      const body = Buffer.from(content, 'utf16le');
+      for (let i = 0; i + 1 < body.length; i += 2) {
+        const t = body[i];
+        body[i] = body[i + 1];
+        body[i + 1] = t;
+      }
+      return Buffer.concat([Buffer.from([0xfe, 0xff]), body]);
+    }
+    default:
+      // Node 无内置 GB18030 编码器：GB18030 仅用于读取，保存时统一写回 UTF-8 并在回执中说明。
+      return Buffer.from(content, 'utf8');
+  }
+}
+
+export async function readTextFile(rawPath: unknown): Promise<TextFileResult> {
+  const res = resolveAllowedTextPath(rawPath);
+  if (!res.ok) return { ok: false, message: res.message };
+  try {
+    const st = await fs.promises.stat(res.targetPath);
+    if (!st.isFile()) return { ok: false, message: '目标不是文件' };
+    if (st.size > TEXT_FILE_MAX_BYTES) {
+      return { ok: false, message: `文件过大（${(st.size / 1024 / 1024).toFixed(1)} MB），仅支持在页签内打开 8 MB 以内的 .txt / .md` };
+    }
+    const buf = await fs.promises.readFile(res.targetPath);
+    const decoded = decodeTextBuffer(buf);
+    return {
+      ok: true,
+      path: res.cardPath,
+      name: path.basename(res.targetPath),
+      content: decoded.content,
+      encoding: decoded.encoding,
+      size: buf.length,
+      mtimeMs: st.mtimeMs,
+    };
+  } catch (err) {
+    return { ok: false, message: `读取文档失败：${String(err).slice(0, 160)}` };
+  }
+}
+
+export async function saveTextFile(rawPath: unknown, content: unknown): Promise<TextFileSaveResult> {
+  if (typeof content !== 'string') return { ok: false, message: '文档内容无效' };
+  const res = resolveAllowedTextPath(rawPath);
+  if (!res.ok) return { ok: false, message: res.message };
+  const target = res.targetPath;
+  let originalEncoding: TextFileEncoding = 'utf-8';
+  try {
+    const st = await fs.promises.stat(target);
+    if (st.size > TEXT_FILE_MAX_BYTES * 4) return { ok: false, message: '原文件过大，无法在页签内保存' };
+    originalEncoding = decodeTextBuffer(await fs.promises.readFile(target)).encoding;
+  } catch (err) {
+    return { ok: false, message: `无法读取原文件：${String(err).slice(0, 160)}` };
+  }
+  const encoding: TextFileEncoding = originalEncoding === 'gb18030' ? 'utf-8' : originalEncoding;
+  const data = encodeTextBuffer(content, encoding);
+  if (data.length > TEXT_FILE_MAX_BYTES * 2) return { ok: false, message: '保存内容过大（上限 16 MB）' };
+  // 先写同目录临时文件再原子替换：写失败不会截断原文档。
+  const tmp = `${target}.lrc-save-${process.pid}-${Date.now()}.tmp`;
+  try {
+    const fd = fs.openSync(tmp, 'wx');
+    try {
+      fs.writeFileSync(fd, data);
+      try { fs.fsyncSync(fd); } catch { /* 某些文件系统不支持 fsync */ }
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, target);
+    const st = fs.statSync(target);
+    return {
+      ok: true,
+      encoding,
+      ...(originalEncoding === 'gb18030' ? { convertedFrom: originalEncoding } : {}),
+      size: data.length,
+      mtimeMs: st.mtimeMs,
+      ...(originalEncoding === 'gb18030' ? { message: '原文件为 GB18030 编码，已按 UTF-8 保存' } : {}),
+    };
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    return { ok: false, message: `保存失败：${String(err).slice(0, 160)}` };
   }
 }
