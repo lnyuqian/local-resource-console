@@ -775,7 +775,6 @@ function appTemplate(): string {
               <div class="folder-list" id="folderList"><div class="wf-empty">加载中…</div></div>
             </div>
           </div>
-          </div>
           <div class="doc-panel" id="docPanel" hidden>
             <div class="doc-toolbar">
               <button class="doc-btn" type="button" data-action="doc-copy-all" title="复制当前文档的全部内容">复制全文</button>
@@ -4002,7 +4001,8 @@ function formatFolderTime(ms: number): string {
   if (!t) return '';
   const d = new Date(t);
   const pad = (x: number): string => String(x).padStart(2, '0');
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  // 2026-12-24 用户要求：文件夹日期只显示「月.日-两位年份」（如 06.13-26），不再显示时间。
+  return `${pad(d.getMonth() + 1)}.${pad(d.getDate())}-${String(d.getFullYear()).slice(-2)}`;
 }
 
 function formatSize(bytes: number): string {
