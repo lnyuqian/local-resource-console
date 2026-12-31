@@ -36,6 +36,7 @@ import { backupBeforeWrite, getTrashEntry, listBackupVersions, listTrashEntries,
 import { computeIndexTrust } from './index-trust.cjs';
 import { setViewState } from './view-state.cjs';
 import { getAutoLaunchStatus, setAutoLaunch } from './auto-launch.cjs';
+import { getProjectPanels, panelPreviewsRoot, pickLoraPreview, pickPromptPreview, saveProjectPanels } from './project-prompts.cjs';
 
 const APP_NAME = '本机资源管理器';
 const isSmoke = process.argv.includes('--smoke');
@@ -123,7 +124,11 @@ protocol.registerSchemesAsPrivileged([
 
 function registerMediaProtocol(): void {
   protocol.handle('lrc-media', (request) => {
-    const allowedRoots = [...getConfiguredRoots(), path.join(app.getPath('userData'), 'embed')];
+    const allowedRoots = [
+      ...getConfiguredRoots(),
+      path.join(app.getPath('userData'), 'embed'),
+      panelPreviewsRoot(),
+    ];
     return handleMediaRequest(request as unknown as Request, allowedRoots);
   });
 }
@@ -170,12 +175,13 @@ function createWindow(): BrowserWindow {
           let exitCode = 0;
           try {
             const info = (await win.webContents.executeJavaScript(
-              "(() => { const titleProjects = document.querySelectorAll('#titleProjects .tproj').length; const hasOldTitle = !!document.querySelector('.app-title') || document.body.innerText.includes('本机资源管理器'); const gear = document.querySelector('.rail-settings'); const rail = document.getElementById('rail'); return { titleProjects, hasOldTitle, rail: document.querySelectorAll('.rail-item').length, railIcons: document.querySelectorAll('.rail svg').length, railAgent: document.querySelectorAll('.rail-agent').length, railSettings: document.querySelectorAll('.rail-settings').length, railSettingsLast: !!gear && rail?.lastElementChild === gear, emptyCol2: !!document.querySelector('#col2 .col-empty'), demoBanners: document.querySelectorAll('.demo-banner').length, hasTitlebar: !!document.querySelector('.titlebar'), hasCanvas: !!document.querySelector('.canvas'), hasStatus: !!document.querySelector('.statusbar') }; })()",
+              "(() => { const titleProjects = document.querySelectorAll('#titleProjects .tproj').length; const hasOldTitle = !!document.querySelector('.app-title') || document.body.innerText.includes('本机资源管理器'); const gear = document.querySelector('.rail-settings'); const rail = document.getElementById('rail'); return { titleProjects, hasOldTitle, rail: document.querySelectorAll('.rail-item').length, railIcons: document.querySelectorAll('.rail svg').length, railAdd: document.querySelectorAll('.rail-add').length, railAgent: document.querySelectorAll('.rail-agent').length, railSettings: document.querySelectorAll('.rail-settings').length, railSettingsLast: !!gear && rail?.lastElementChild === gear, emptyCol2: !!document.querySelector('#col2 .col-empty'), demoBanners: document.querySelectorAll('.demo-banner').length, hasTitlebar: !!document.querySelector('.titlebar'), hasCanvas: !!document.querySelector('.canvas'), hasStatus: !!document.querySelector('.statusbar') }; })()",
             )) as {
               titleProjects: number;
               hasOldTitle: boolean;
               rail: number;
               railIcons: number;
+              railAdd: number;
               railAgent: number;
               railSettings: number;
               railSettingsLast: boolean;
@@ -198,7 +204,8 @@ function createWindow(): BrowserWindow {
             const ok = info.titleProjects === 0
               && !info.hasOldTitle
               && info.rail === 0
-              && info.railIcons === 1
+              && info.railIcons === 2
+              && info.railAdd === 1
               && info.railAgent === 0
               && info.railSettings === 1
               && info.railSettingsLast
@@ -351,6 +358,11 @@ ipcMain.handle('projects:update', (_event, id: unknown, patch: unknown) =>
   updateProjectSettings(id, (patch && typeof patch === 'object' ? patch : {}) as Record<string, unknown>),
 );
 ipcMain.handle('projects:delete', (_event, id: unknown) => deleteProjectSettings(id));
+
+ipcMain.handle('project-panels:get', (_event, projectId: unknown) => getProjectPanels(projectId));
+ipcMain.handle('project-panels:save', (_event, projectId: unknown, payload: unknown) => saveProjectPanels(projectId, payload));
+ipcMain.handle('project-panels:pick-preview', (_event, projectId: unknown, promptId: unknown) => pickPromptPreview(projectId, promptId));
+ipcMain.handle('project-panels:pick-lora-preview', (_event, projectId: unknown, loraId: unknown) => pickLoraPreview(projectId, loraId));
 
 ipcMain.handle('agent:get-config', () => buildAgentConfigView());
 ipcMain.handle('agent:save-config', (_event, patch: unknown) => saveAgentConfigPatch(patch));

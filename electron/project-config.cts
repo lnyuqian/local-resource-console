@@ -1,7 +1,7 @@
 import { app } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
-import { listEmbeddedProjects, seedEmbeddedOverridesFromLegacy, updateEmbeddedProject, type EmbeddedProjectPatch } from './local-projects.cjs';
+import { deleteEmbeddedProject, listEmbeddedProjects, seedEmbeddedOverridesFromLegacy, updateEmbeddedProject, type EmbeddedProjectPatch } from './local-projects.cjs';
 import { backupBeforeWrite, pushTrashEntry, removeTrashEntry, type TrashEntry } from './safety.cjs';
 
 /**
@@ -316,7 +316,9 @@ export function updateProjectRecord(
 export function deleteCustomProject(id: unknown): { ok: boolean; message?: string; trashId?: string } {
   const pid = typeof id === 'string' ? id : '';
   if (listEmbeddedProjects().some((p) => p.id === pid)) {
-    return { ok: false, message: '内嵌项目由本地模块提供，不能在这里删除；可关闭显示开关或移除本地模块' };
+    const res = deleteEmbeddedProject(pid);
+    if (!res.ok) return { ok: false, message: res.message };
+    return { ok: true };
   }
   const store = readStore();
   const target = store.custom.find((c) => c.id === pid);

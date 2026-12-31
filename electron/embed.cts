@@ -41,9 +41,14 @@ export function embedSettingsFile(): string {
   return path.join(app.getPath('userData'), 'embed-settings.json');
 }
 
-export function readEmbedSettings(): EmbedSettings {
+/** 打包预置：安装包 resources/embed-settings.json（不含模型本身，仅首次运行的初始设置）。 */
+export function bundledEmbedSettingsFile(): string {
+  return path.join(process.resourcesPath ?? '', 'embed-settings.json');
+}
+
+function parseEmbedSettingsFile(file: string): EmbedSettings | null {
   try {
-    const raw = JSON.parse(fs.readFileSync(embedSettingsFile(), 'utf8')) as Record<string, unknown>;
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
       return {
         modelPath: typeof raw.modelPath === 'string' ? raw.modelPath.trim() : '',
@@ -52,6 +57,17 @@ export function readEmbedSettings(): EmbedSettings {
     }
   } catch {
     /* 文件不存在或损坏：未配置 */
+  }
+  return null;
+}
+
+export function readEmbedSettings(): EmbedSettings {
+  // 用户已保存的设置永远优先（包括用户主动清空模型路径）；仅用户设置缺失时读取打包预置。
+  const user = parseEmbedSettingsFile(embedSettingsFile());
+  if (user) return user;
+  if (app.isPackaged && process.resourcesPath && !process.argv.includes('--smoke')) {
+    const preset = parseEmbedSettingsFile(bundledEmbedSettingsFile());
+    if (preset) return preset;
   }
   return { modelPath: '', autoIndexEnabled: false };
 }

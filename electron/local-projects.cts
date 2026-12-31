@@ -42,6 +42,8 @@ interface EmbeddedOverride {
   launchPath?: string;
   resourceDir?: string;
   hidden?: boolean;
+  /** 用户在界面中删除该内嵌项目后的墓碑：即使升级时模块文件被覆盖，也不会再出现。 */
+  deleted?: boolean;
 }
 
 interface EmbeddedOverrideStore {
@@ -89,6 +91,7 @@ function normalizeOverride(raw: unknown): EmbeddedOverride {
     if (hasOwn(obj, key) && typeof obj[key] === 'string') out[key] = cleanPath(obj[key]);
   }
   if (hasOwn(obj, 'hidden') && typeof obj.hidden === 'boolean') out.hidden = obj.hidden;
+  if (hasOwn(obj, 'deleted') && obj.deleted === true) out.deleted = true;
   return out;
 }
 
@@ -214,6 +217,7 @@ export function listEmbeddedProjects(): EmbeddedProjectRecord[] {
       };
       const ov = overrides[id];
       if (ov) {
+        if (ov.deleted === true) continue;
         if (ov.shortName) project.shortName = ov.shortName;
         if (ov.name) project.name = ov.name;
         if (typeof ov.script === 'string') project.script = ov.script;
@@ -263,6 +267,70 @@ export function updateEmbeddedProject(
     return { ok: false, message: `保存内嵌项目设置失败：${String(err).slice(0, 160)}` };
   }
   return { ok: true, project: listEmbeddedProjects().find((p) => p.id === id) };
+}
+
+/**
+ * 删除本地模块中的内嵌项目：从 module.json 的 projects 中移除该项目，并在覆盖层记 deleted 墓碑。
+ * 不写回收站、不提供二次确认；删除后该项目不再出现在项目列表。
+ */
+export function deleteEmbeddedProject(id: string): { ok: boolean; message?: string } {
+  const pid = validId(id);
+  if (!pid) return { ok: false, message: '找不到该内嵌项目' };
+  const root = localProjectsDir();
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return { ok: false, message: '找不到本地项目模块目录' };
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const moduleFile = path.join(root, entry.name, 'module.json');
+    let manifest: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(moduleFile, 'utf8').replace(/^\uFEFF/, ''));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      manifest = parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (manifest.enabled === false) continue;
+    const projectsRaw = manifest.projects;
+    if (!Array.isArray(projectsRaw)) continue;
+    const idx = projectsRaw.findIndex((item) => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+      return validId((item as Record<string, unknown>).id) === pid;
+    });
+    if (idx < 0) continue;
+    const nextManifest = { ...manifest, projects: projectsRaw.filter((_, i) => i !== idx) };
+    try {
+      fs.mkdirSync(path.dirname(moduleFile), { recursive: true });
+      const tmp = `${moduleFile}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmp, `${JSON.stringify(nextManifest, null, 2)}\n`, 'utf8');
+      try {
+        fs.renameSync(tmp, moduleFile);
+      } catch {
+        fs.copyFileSync(tmp, moduleFile);
+        try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+      }
+    } catch (err) {
+      return { ok: false, message: `删除内嵌项目失败：${String(err).slice(0, 160)}` };
+    }
+    try {
+      const store = readOverrideStore();
+      const prev = store.overrides[pid] || {};
+      store.overrides[pid] = { ...prev, deleted: true };
+      writeOverrideStore(store);
+    } catch (err) {
+      return { ok: false, message: `删除内嵌项目失败：${String(err).slice(0, 160)}` };
+    }
+    if (listEmbeddedProjects().some((p) => p.id === pid)) {
+      return { ok: false, message: '删除内嵌项目失败：写入未生效' };
+    }
+    return { ok: true };
+  }
+  return { ok: false, message: '找不到该内嵌项目' };
 }
 
 /**

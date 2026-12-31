@@ -31,6 +31,8 @@ embed-settings.json
 collections.json
 relay-tools.json
 embed/
+project-prompts.json
+prompt-previews/
 
 # 工具生成的标签结果
 data/workflow-tags*.json

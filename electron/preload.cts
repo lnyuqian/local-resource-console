@@ -46,6 +46,13 @@ contextBridge.exposeInMainWorld('api', {
   addProject: (payload: Record<string, unknown>) => ipcRenderer.invoke('projects:add', payload),
   updateProject: (id: string, patch: Record<string, unknown>) => ipcRenderer.invoke('projects:update', id, patch),
   deleteProject: (id: string) => ipcRenderer.invoke('projects:delete', id),
+  getProjectPanels: (projectId: string) => ipcRenderer.invoke('project-panels:get', projectId),
+  saveProjectPanels: (projectId: string, payload: Record<string, unknown>) => ipcRenderer.invoke('project-panels:save', projectId, payload),
+  pickPromptPreview: (projectId: string, promptId: string) => ipcRenderer.invoke('project-panels:pick-preview', projectId, promptId),
+  pickLoraPreview: (projectId: string, loraId: string) => ipcRenderer.invoke('project-panels:pick-lora-preview', projectId, loraId),
+  onDataChanged: (callback: () => void) => {
+    ipcRenderer.on('lrc:data-changed', () => callback());
+  },
   agentGetConfig: () => ipcRenderer.invoke('agent:get-config'),
   agentSaveConfig: (patch: { name?: string; mcpEnabled?: boolean; cliEnabled?: boolean; tagSearchEnabled?: boolean }) =>
     ipcRenderer.invoke('agent:save-config', patch),

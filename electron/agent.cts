@@ -1,14 +1,15 @@
-import { app } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import { createServer, IncomingMessage, Server, ServerResponse } from 'http';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
-import { buildMediaUrl, getProjectConfigView, listCustomResources, mediaKindFromName } from './assets.cjs';
+import { addProjectSettings, buildMediaUrl, deleteProjectSettings, getProjectConfigView, listCustomResources, mediaKindFromName, updateProjectSettings } from './assets.cjs';
 import { probeProject, supervisorAction } from './supervisor.cjs';
 import { evaluateRuleCollection, getWorkspaceSelection, listCollectionSummaries, readCollectionsFile } from './workspace.cjs';
 import { semanticEncodeQuery } from './semantic.cjs';
 import { getViewState } from './view-state.cjs';
+import { getProjectPanels, importPreviewFromPath, panelPreviewsRoot, projectPromptsFile, saveProjectPanels } from './project-prompts.cjs';
 
 /* ============================================================
  * Agent 接入：本地 MCP / CLI 的工具桥与配置
@@ -283,6 +284,192 @@ export async function agentProjectControl(body: Record<string, unknown>): Promis
     running: state.running,
     ...(state.detail ? { detail: state.detail } : {}),
   };
+}
+
+function notifyRendererDataChanged(): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    try { win.webContents.send('lrc:data-changed'); } catch { /* 后台服务没有窗口时忽略 */ }
+  }
+}
+
+function agentProjectSummary(pid: string): Record<string, unknown> | undefined {
+  const p = listAgentProjects(true).find((x) => x.id === pid);
+  return p ? { ...p } : undefined;
+}
+
+/** 项目管理（对应项目概览的确认 / 隐藏 / 删除）：新增、修改、隐藏、显示、删除。 */
+export function agentProjectManage(body: Record<string, unknown>): Record<string, unknown> {
+  const action = typeof body.action === 'string' ? body.action.toLowerCase() : '';
+  if (!['add', 'update', 'hide', 'show', 'delete'].includes(action)) {
+    throw new AgentRequestError(400, 'INVALID_ACTION', 'action 只支持 add / update / hide / show / delete');
+  }
+  const allowed = new Set(['action', 'project', 'projectId', 'shortName', 'name', 'launchPath', 'script', 'resourceDir']);
+  const unsupported = Object.keys(body).filter((key) => !allowed.has(key));
+  if (unsupported.length) throw new AgentRequestError(400, 'UNSUPPORTED_FIELDS', `project_manage 不接受字段：${unsupported.join('、')}`);
+  if (action === 'add') {
+    const res = addProjectSettings({
+      shortName: body.shortName,
+      name: body.name,
+      launchPath: body.launchPath,
+      script: body.script,
+      resourceDir: body.resourceDir,
+    });
+    if (!res.ok) throw new AgentRequestError(400, 'PROJECT_ADD_FAILED', res.message || '添加项目失败');
+    const newId = typeof (res.project as { id?: unknown } | undefined)?.id === 'string' ? String((res.project as { id: string }).id) : '';
+    notifyRendererDataChanged();
+    return { ok: true, action, project: newId ? agentProjectSummary(newId) : undefined };
+  }
+  const project = resolveAgentProject(body.project ?? body.projectId);
+  if (project.source === 'custom-resource') {
+    throw new AgentRequestError(400, 'NOT_A_PROJECT', '自定义资源不支持 project_manage；仅支持项目（custom / embedded）');
+  }
+  if (action === 'delete') {
+    const res = deleteProjectSettings(project.id);
+    if (!res.ok) throw new AgentRequestError(400, 'PROJECT_DELETE_FAILED', res.message || '删除项目失败');
+    notifyRendererDataChanged();
+    return { ok: true, action, projectId: project.id, name: project.name, ...(res.trashId ? { trashId: res.trashId } : {}) };
+  }
+  const patch: Record<string, unknown> = {};
+  if (action === 'hide') patch.hidden = true;
+  else if (action === 'show') patch.hidden = false;
+  else {
+    for (const key of ['shortName', 'name', 'launchPath', 'script', 'resourceDir'] as const) {
+      if (Object.prototype.hasOwnProperty.call(body, key)) patch[key] = body[key];
+    }
+    if (Object.keys(patch).length === 0) {
+      throw new AgentRequestError(400, 'NO_FIELDS', 'action=update 至少提供 shortName / name / launchPath / script / resourceDir 之一');
+    }
+  }
+  const res = updateProjectSettings(project.id, patch);
+  if (!res.ok) throw new AgentRequestError(400, 'PROJECT_UPDATE_FAILED', res.message || '保存项目失败');
+  notifyRendererDataChanged();
+  const updatedName = typeof (res.project as { shortName?: unknown } | undefined)?.shortName === 'string'
+    ? String((res.project as { shortName: string }).shortName)
+    : project.name;
+  return { ok: true, action, projectId: project.id, name: updatedName, project: agentProjectSummary(project.id) };
+}
+
+function panelProjectSummary(project: AgentProject): Record<string, string> {
+  return { id: project.id, name: project.name, projectName: project.projectName };
+}
+
+/** 读取项目的提示词 / LoRA 面板（保存在软件安装目录内）。 */
+export function agentGetProjectPanels(body: Record<string, unknown>): Record<string, unknown> {
+  const project = resolveAgentProject(body.project ?? body.projectId);
+  const res = getProjectPanels(project.id);
+  if (!res.ok) throw new AgentRequestError(400, 'PANELS_READ_FAILED', res.message || '读取面板失败');
+  return {
+    ok: true,
+    project: panelProjectSummary(project),
+    panels: res.panels,
+    storage: { file: projectPromptsFile(), previewsDir: panelPreviewsRoot() },
+  };
+}
+
+function makePanelItemId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/** 操作提示词 / LoRA 面板：add_tab 添加页签、save 整体保存、set_preview 导入/清除预览图。 */
+export function agentManageProjectPanels(body: Record<string, unknown>): Record<string, unknown> {
+  const allowed = new Set(['project', 'projectId', 'action', 'kind', 'tabs', 'prompts', 'loras', 'itemType', 'itemId', 'sourcePath', 'previewEnabled']);
+  const unsupported = Object.keys(body).filter((key) => !allowed.has(key));
+  if (unsupported.length) throw new AgentRequestError(400, 'UNSUPPORTED_FIELDS', `manage_project_panels 不接受字段：${unsupported.join('、')}`);
+  const action = typeof body.action === 'string' ? body.action.toLowerCase() : '';
+  if (!['add_tab', 'save', 'set_preview'].includes(action)) {
+    throw new AgentRequestError(400, 'INVALID_ACTION', 'action 只支持 add_tab / save / set_preview');
+  }
+  const project = resolveAgentProject(body.project ?? body.projectId);
+  const currentRes = getProjectPanels(project.id);
+  if (!currentRes.ok || !currentRes.panels) throw new AgentRequestError(400, 'PANELS_READ_FAILED', currentRes.message || '读取面板失败');
+  const current = currentRes.panels;
+  let panels: Record<string, unknown>;
+  if (action === 'add_tab') {
+    const kind = body.kind === 'prompt' || body.kind === 'lora' ? body.kind : '';
+    if (!kind) throw new AgentRequestError(400, 'INVALID_KIND', 'add_tab 需要 kind=prompt 或 lora');
+    const tabs = current.tabs.includes(kind) ? current.tabs : [...current.tabs, kind];
+    panels = { tabs, prompts: current.prompts, loras: current.loras };
+  } else if (action === 'save') {
+    const tabs = Array.isArray(body.tabs)
+      ? body.tabs.filter((k): k is 'prompt' | 'lora' => k === 'prompt' || k === 'lora')
+      : current.tabs;
+    const rawPrompts = Array.isArray(body.prompts) ? body.prompts : current.prompts;
+    const prompts = rawPrompts.map((raw, idx) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new AgentRequestError(400, 'INVALID_PROMPT', `prompts[${idx}] 必须是对象`);
+      const p = raw as Record<string, unknown>;
+      const id = typeof p.id === 'string' && p.id.trim() ? p.id.trim().slice(0, 80) : makePanelItemId('prompt');
+      let previewPath = typeof p.previewPath === 'string' ? p.previewPath.trim() : '';
+      if (Object.prototype.hasOwnProperty.call(p, 'previewSource')) {
+        if (typeof p.previewSource === 'string' && p.previewSource.trim()) {
+          const imp = importPreviewFromPath(project.id, id, p.previewSource);
+          if (!imp.ok) throw new AgentRequestError(400, 'PREVIEW_IMPORT_FAILED', imp.message || '导入预览图失败');
+          previewPath = imp.previewPath || '';
+        } else {
+          previewPath = '';
+        }
+      }
+      return {
+        id,
+        title: typeof p.title === 'string' ? p.title : '',
+        content: typeof p.content === 'string' ? p.content : '',
+        previewEnabled: p.previewEnabled !== false,
+        previewPath,
+      };
+    });
+    const rawLoras = Array.isArray(body.loras) ? body.loras : current.loras;
+    const loras = rawLoras.map((raw, idx) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new AgentRequestError(400, 'INVALID_LORA', `loras[${idx}] 必须是对象`);
+      const l = raw as Record<string, unknown>;
+      const id = typeof l.id === 'string' && l.id.trim() ? l.id.trim().slice(0, 80) : makePanelItemId('lora');
+      let previewPath = typeof l.previewPath === 'string' ? l.previewPath.trim() : '';
+      if (Object.prototype.hasOwnProperty.call(l, 'previewSource')) {
+        if (typeof l.previewSource === 'string' && l.previewSource.trim()) {
+          const imp = importPreviewFromPath(project.id, id, l.previewSource);
+          if (!imp.ok) throw new AgentRequestError(400, 'PREVIEW_IMPORT_FAILED', imp.message || '导入预览图失败');
+          previewPath = imp.previewPath || '';
+        } else {
+          previewPath = '';
+        }
+      }
+      return { id, name: typeof l.name === 'string' ? l.name : '', previewPath };
+    });
+    panels = { tabs, prompts, loras };
+  } else {
+    const itemType = body.itemType === 'prompt' || body.itemType === 'lora' ? body.itemType : '';
+    if (!itemType) throw new AgentRequestError(400, 'INVALID_ITEM_TYPE', 'set_preview 需要 itemType=prompt 或 lora');
+    const itemId = typeof body.itemId === 'string' ? body.itemId.trim() : '';
+    if (!itemId) throw new AgentRequestError(400, 'ITEM_ID_REQUIRED', 'set_preview 需要 itemId');
+    const sourcePath = typeof body.sourcePath === 'string' ? body.sourcePath.trim() : '';
+    let newPreviewPath = '';
+    if (sourcePath) {
+      const imp = importPreviewFromPath(project.id, itemId, sourcePath);
+      if (!imp.ok) throw new AgentRequestError(400, 'PREVIEW_IMPORT_FAILED', imp.message || '导入预览图失败');
+      newPreviewPath = imp.previewPath || '';
+    }
+    if (itemType === 'prompt') {
+      if (!current.prompts.some((p) => p.id === itemId)) throw new AgentRequestError(404, 'ITEM_NOT_FOUND', `找不到提示词「${itemId}」`);
+      panels = {
+        tabs: current.tabs,
+        prompts: current.prompts.map((p) => (p.id === itemId ? {
+          ...p,
+          previewPath: sourcePath ? newPreviewPath : '',
+          ...(typeof body.previewEnabled === 'boolean' ? { previewEnabled: body.previewEnabled } : {}),
+        } : p)),
+        loras: current.loras,
+      };
+    } else {
+      if (!current.loras.some((l) => l.id === itemId)) throw new AgentRequestError(404, 'ITEM_NOT_FOUND', `找不到 LoRA「${itemId}」`);
+      panels = {
+        tabs: current.tabs,
+        prompts: current.prompts,
+        loras: current.loras.map((l) => (l.id === itemId ? { ...l, previewPath: sourcePath ? newPreviewPath : '' } : l)),
+      };
+    }
+  }
+  const saved = saveProjectPanels(project.id, panels);
+  if (!saved.ok) throw new AgentRequestError(400, 'PANELS_SAVE_FAILED', saved.message || '保存面板失败');
+  notifyRendererDataChanged();
+  return { ok: true, action, project: panelProjectSummary(project), panels: saved.panels };
 }
 
 /* ============================================================
@@ -956,6 +1143,21 @@ async function handleBridgeRequest(req: IncomingMessage, res: ServerResponse, in
     sendJson(res, 200, await agentProjectControl(body));
     return;
   }
+  if (url.pathname === '/v1/projects/manage' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    sendJson(res, 200, agentProjectManage(body));
+    return;
+  }
+  if (url.pathname === '/v1/project-panels/get' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    sendJson(res, 200, agentGetProjectPanels(body));
+    return;
+  }
+  if (url.pathname === '/v1/project-panels/manage' && req.method === 'POST') {
+    const body = await readJsonBody(req);
+    sendJson(res, 200, agentManageProjectPanels(body));
+    return;
+  }
   if (url.pathname === '/v1/tags/search' && req.method === 'POST') {
     if (!config.tagSearchEnabled) throw new AgentRequestError(403, 'TAG_SEARCH_DISABLED', '标签资源搜索已在应用中关闭');
     const body = await readJsonBody(req);
@@ -1133,7 +1335,7 @@ export function buildAgentConfigView(): Record<string, unknown> {
     mcpConfig: buildMcpConfigText(),
     cliCommand: buildCliCommand(),
     scriptPath: agentScriptPath(),
-  tools: ['list_projects', 'project_control', 'search_tags', 'find_resources', 'search_semantic', 'get_selection', 'get_view', 'list_collections', 'get_collection'],
+    tools: ['list_projects', 'project_control', 'search_tags', 'find_resources', 'search_semantic', 'get_selection', 'get_view', 'list_collections', 'get_collection', 'project_manage', 'get_project_panels', 'manage_project_panels'],
     generatedAt: new Date().toISOString(),
   };
 }

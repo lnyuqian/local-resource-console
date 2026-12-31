@@ -24,7 +24,7 @@ interface PillDef {
 }
 
 /**
- * 应用不再内置任何项目：所有项目都是用户在「项目设置」里自行添加的，
+ * 应用不再内置任何项目：所有项目都是用户在「项目概览」里自行添加的，
  * 每个项目用两个名称显示：简称（左栏上方大字）+ 项目名（左栏下方小字）。
  */
 interface ProjectDef {
@@ -486,6 +486,42 @@ interface SupervisorResult {
   running?: boolean;
 }
 
+type ProjectPanelKind = 'prompt' | 'lora';
+
+interface PromptItem {
+  id: string;
+  title: string;
+  content: string;
+  previewEnabled: boolean;
+  previewPath: string;
+}
+
+interface LoraItem {
+  id: string;
+  name: string;
+  previewPath: string;
+}
+
+interface ProjectPanelsState {
+  tabs: ProjectPanelKind[];
+  prompts: PromptItem[];
+  loras: LoraItem[];
+}
+
+interface ProjectPanelsResult {
+  ok: boolean;
+  message?: string;
+  panels?: ProjectPanelsState;
+}
+
+interface PromptPreviewPickResult {
+  ok: boolean;
+  canceled?: boolean;
+  message?: string;
+  previewPath?: string;
+  previewUrl?: string;
+}
+
 interface RendererApi {
   listProjectAssets(projectId: string): Promise<ProjectAssets>;
   listFolderAssets(projectId: string, folderPath: string): Promise<MediaFile[]>;
@@ -518,6 +554,11 @@ interface RendererApi {
   addProject?(payload: Record<string, unknown>): Promise<ProjectConfigResult>;
   updateProject?(id: string, patch: Record<string, unknown>): Promise<ProjectConfigResult>;
   deleteProject?(id: string): Promise<ProjectConfigResult>;
+  getProjectPanels?(projectId: string): Promise<ProjectPanelsResult>;
+  saveProjectPanels?(projectId: string, payload: Record<string, unknown>): Promise<ProjectPanelsResult>;
+  pickPromptPreview?(projectId: string, promptId: string): Promise<PromptPreviewPickResult>;
+  pickLoraPreview?(projectId: string, loraId: string): Promise<PromptPreviewPickResult>;
+  onDataChanged?(callback: () => void): void;
   agentGetConfig?(): Promise<AgentConfigView>;
   agentSaveConfig?(patch: { name?: string; mcpEnabled?: boolean; cliEnabled?: boolean; tagSearchEnabled?: boolean }): Promise<AgentConfigSaveResult>;
   agentSearchTags?(query?: string, limit?: number): Promise<AgentTagSearchResult>;
@@ -586,6 +627,12 @@ const state = {
   projectConfig: { custom: [] } as ProjectConfigView,
   showProjectSettings: false,
   projectAddOpen: false,
+  projectPanels: {} as Record<string, ProjectPanelsState>,
+  projectPanelsLoaded: {} as Record<string, boolean>,
+  projectPanelsPending: {} as Record<string, boolean>,
+  projectPanelsDirty: {} as Record<string, boolean>,
+  projectPanelTab: 'overview' as string,
+  panelAddMenuOpen: false,
   embedModelPath: '',
   settingsTab: 'projects' as 'projects' | 'mcp-cli' | 'safety',
   agentConfig: null as AgentConfigView | null,
@@ -676,6 +723,11 @@ const ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5l12 7-12 7z"/></svg>';
 const ICON_CLOSE = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 const ICON_GRID = '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>';
 const ICON_PLUS = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
+const ICON_EYE = '<svg viewBox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.6"/></svg>';
+const ICON_EYE_OFF = '<svg viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M10.6 6.2A10.8 10.8 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-3.2 3.7"/><path d="M6.5 7.3C4 9 2.5 12 2.5 12s3.5 6 9.5 6c1.5 0 2.9-.4 4.1-.9"/></svg>';
+const ICON_COPY = '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>';
+const ICON_CARET_DOWN = '<svg viewBox="0 0 24 24"><path d="M6 9l6 7 6-7z" fill="currentColor" stroke="none"/></svg>';
+const ICON_IMAGE = '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 16l-5-5-8 8"/></svg>';
 const ICON_GEAR = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>';
 const ICON_AGENT = '<svg viewBox="0 0 24 24"><path d="M12 3.2l2 5.5 5.5 2-5.5 2-2 5.5-2-5.5-5.5-2 5.5-2z"/><path d="M18.6 16.3l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8z"/></svg>';
 const ICON_EDIT = '<svg viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 7.5l3 3"/></svg>';
@@ -1099,8 +1151,13 @@ function applyProjectConfig(view: ProjectConfigView, rerender = true): void {
   rebuildCustomProjectDefs();
   const visible = visibleRailProjectDefs();
   const wfDef = getProjectDef(state.wfProject);
+  const prevWfProject = state.wfProject;
   if (!wfDef || getProjectConfigEntry(state.wfProject)?.hidden) {
     state.wfProject = visible[0]?.id ?? '';
+  }
+  if (state.wfProject !== prevWfProject) {
+    state.projectPanelTab = 'overview';
+    state.panelAddMenuOpen = false;
   }
   const assetCfg = getProjectConfigEntry(state.project);
   if (!getAssetDef(state.project) || assetCfg?.hidden) {
@@ -1209,7 +1266,7 @@ function renderFolderHead(): void {
   const actionBtn = editing
     ? `<button class="icon-btn path-action-btn confirm" type="button" data-action="confirm-folder-path" title="确定路径" aria-label="确定路径">${ICON_CHECK}</button>`
     : `<button class="icon-btn path-action-btn" type="button" data-action="edit-folder-path" title="修改路径" aria-label="修改路径">${ICON_EDIT}</button>`;
-  head.innerHTML = `<span>文件夹</span><input class="folder-path-input" id="folderPathInput" type="text" value="${esc(path)}" placeholder="未配置 · 在「项目设置」中填写资源目录" title="${path ? esc(path) : '未配置资源目录，请在项目设置中填写'}" aria-label="资源本机路径" autocomplete="off" spellcheck="false"${editing ? '' : ' readonly'}>${actionBtn}`;
+  head.innerHTML = `<span>文件夹</span><input class="folder-path-input" id="folderPathInput" type="text" value="${esc(path)}" placeholder="未配置 · 在右侧「项目概览」中填写资源目录" title="${path ? esc(path) : '未配置资源目录，请在右侧「项目概览」中填写'}" aria-label="资源本机路径" autocomplete="off" spellcheck="false"${editing ? '' : ' readonly'}>${actionBtn}`;
   if (editing) {
     const input = document.getElementById('folderPathInput') as HTMLInputElement | null;
     if (input) {
@@ -1374,14 +1431,16 @@ function renderRail(): void {
   const rail = document.getElementById('rail');
   if (rail) {
     const items = visibleRailProjectDefs().map((p) => {
-      const sel = state.wfProject === p.id && !state.showProjectSettings;
+      const sel = state.wfProject === p.id && !state.showProjectSettings && !state.projectAddOpen;
       return `<button class="rail-item${sel ? ' sel' : ''}${p.railOn ? ' running' : ''}" type="button" data-project="${esc(p.id)}" title="${esc(p.title)}" aria-pressed="${sel}">
         <span class="rlabel">${esc(p.label)}</span>
         <span class="rsub" title="${esc(p.sub)}">${esc(p.sub)}</span>
         <span class="switch${p.railOn ? ' on' : ''}" role="switch" aria-checked="${p.railOn}" aria-label="${esc(p.title)} 启停" title="${esc(p.title)} 启停"><i></i></span>
       </button>`;
     }).join('');
-    rail.innerHTML = `${items}<button class="rail-settings${state.showProjectSettings ? ' active' : ''}" type="button" data-action="open-project-settings" title="项目设置" aria-label="项目设置">${ICON_GEAR}</button>`;
+    const addActive = state.projectAddOpen && !state.showProjectSettings;
+    const addBtn = `<button class="rail-add${addActive ? ' active' : ''}" type="button" data-action="project-new-open" title="新建项目" aria-label="新建项目" aria-pressed="${addActive}">${ICON_PLUS}</button>`;
+    rail.innerHTML = `${items}${addBtn}<button class="rail-settings${state.showProjectSettings ? ' active' : ''}" type="button" data-action="open-project-settings" title="项目设置" aria-label="项目设置">${ICON_GEAR}</button>`;
   }
   renderTitleProjects();
 }
@@ -1849,7 +1908,7 @@ async function toggleProjectSwitch(id: string): Promise<void> {
   if (!p) return;
   const action: 'start' | 'stop' = p.railOn ? 'stop' : 'start';
   if (action === 'start' && !hasLaunchConfig(p)) {
-    toast('尚未配置启动路径或脚本，请在「项目设置」中填写');
+    toast('尚未配置启动路径或脚本，请在右侧「项目概览」中填写');
     return;
   }
   const api = getApi();
@@ -1945,23 +2004,27 @@ function pillHtml(p: ProjectDef): string {
   return `<span class="pill ${p.pill.cls}">${esc(p.pill.text)}</span>`;
 }
 
-function col2HeadHtml(p: ProjectDef, tabsHtml: string): string {
-  const primaryLabel = p.railOn ? '重新启动' : '启动脚本';
-  const hasPath = !!p.path.trim();
-  const pathHtml = hasPath ? esc(p.path) : '未配置 · 在「项目设置」中填写';
+function col2TabsBarHtml(tabsHtml: string): string {
   return `
-    <div class="dock-tabs">
+    <div class="dock-tabs col2-tabs">
       ${tabsHtml}
       <span class="dock-tools">
         <button class="icon-btn" type="button" title="收起面板" aria-label="收起面板" data-action="toggle-col2"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
       </span>
-    </div>
+    </div>`;
+}
+
+function col2HeadHtml(p: ProjectDef, tabsHtml: string): string {
+  const primaryLabel = p.railOn ? '重新启动' : '启动脚本';
+  const hasPath = !!p.path.trim();
+  const pathHtml = hasPath ? esc(p.path) : '未配置 · 在右侧「项目概览」中填写';
+  return col2TabsBarHtml(tabsHtml) + `
     <div class="c2-head">
       <div class="c2-title-row">
         <h2>${esc(p.title)}</h2>
         ${pillHtml(p)}
       </div>
-      <div class="c2-path${hasPath ? '' : ' is-empty'}" title="${hasPath ? esc(p.path) : '未配置项目路径，可在项目设置中填写'}">${pathHtml}</div>
+      <div class="c2-path${hasPath ? '' : ' is-empty'}" title="${hasPath ? esc(p.path) : '未配置项目路径，可在右侧项目概览中填写'}">${pathHtml}</div>
       <div class="c2-actions">
         <button class="btn compact primary" type="button" data-action="open-ui">${ICON_OPEN}${primaryLabel}</button>
         <button class="btn compact" type="button" data-action="logs">日志</button>
@@ -1973,17 +2036,432 @@ function col2HeadHtml(p: ProjectDef, tabsHtml: string): string {
     </div>`;
 }
 
+/** 项目概览编辑表单：新建与已有项目共用；底部固定「确认 / 隐藏 / 删除」三个按钮。 */
+function projectOverviewFormHtml(entry: ProjectConfigEntry | undefined, isNew: boolean): string {
+  const draft = entry ?? { shortName: '', name: '', launchPath: '', script: '', resourceDir: '', hidden: false, source: 'custom' as const };
+  const pid = isNew ? '' : (entry?.id ?? '');
+  const hidden = !isNew && entry?.hidden === true;
+  const badge = isNew
+    ? '<span class="po-new-tag">新建项目</span>'
+    : (entry?.source === 'embedded'
+      ? '<span class="ps-source-tag" title="由本地可插拔项目模块加载">内嵌</span>'
+      : '<span class="po-new-tag">自定义项目</span>');
+  return `
+    <div class="po-body">
+      <form class="po-form" id="projectOverviewForm" data-project-id="${esc(pid)}" data-project-new="${isNew ? '1' : '0'}" autocomplete="off" novalidate>
+        <div class="po-source-row">${badge}</div>
+        <label class="ps-label"><span>简称 <em class="po-req">*</em></span><input class="field ps-input" data-po-field="shortName" value="${esc(draft.shortName)}" placeholder="左栏上方大字，如 音效" autocomplete="off" spellcheck="false" maxlength="60"></label>
+        <label class="ps-label"><span>项目名 <em class="po-req">*</em></span><input class="field ps-input" data-po-field="name" value="${esc(draft.name)}" placeholder="左栏下方小字，如 SFX" autocomplete="off" spellcheck="false" maxlength="60"></label>
+        <label class="ps-label"><span>启动路径</span><input class="field ps-input" data-po-field="launchPath" value="${esc(draft.launchPath)}" placeholder="工作目录或启动入口路径" autocomplete="off" spellcheck="false"></label>
+        <label class="ps-label"><span>启动脚本</span><input class="field ps-input" data-po-field="script" value="${esc(draft.script)}" placeholder=".bat / .ps1 / .exe / .py" autocomplete="off" spellcheck="false"></label>
+        <label class="ps-label"><span>资源目录</span><input class="field ps-input" data-po-field="resourceDir" value="${esc(draft.resourceDir)}" placeholder="可选；填写后顶部项目栏出现" autocomplete="off" spellcheck="false"></label>
+        <div class="po-hint"><em class="po-req">*</em> 为必填项。简称、项目名、路径与脚本都可以直接修改，点「确认」保存。</div>
+        <div class="po-actions">
+          <button class="btn compact primary" type="submit">确认</button>
+          <button class="btn compact po-hide" type="button" data-action="project-overview-hide" data-id="${esc(pid)}"${isNew ? ' disabled title="保存项目后才能隐藏"' : ''}>${hidden ? '显示' : '隐藏'}</button>
+          <button class="btn compact po-delete" type="button" data-action="project-overview-delete" data-id="${esc(pid)}">删除</button>
+        </div>
+      </form>
+    </div>`;
+}
+
 function col2Html(p: ProjectDef): string {
-  const cfg = getProjectConfigEntry(p.id);
-  return col2HeadHtml(p, '<button class="dock-tab active" type="button">项目概览</button>') + `
-      <div class="ps-info">
-        <div class="ps-info-row"><span>简称（左栏上方大字）</span><code>${esc(p.label)}</code></div>
-        <div class="ps-info-row"><span>项目名（左栏下方小字）</span><code>${esc(p.sub)}</code></div>
-        <div class="ps-info-row"><span>启动脚本</span><code>${esc(cfg?.script || '未设置')}</code></div>
-        <div class="ps-info-row"><span>启动路径</span><code>${esc(p.path || '未设置')}</code></div>
-        <div class="ps-info-row"><span>资源目录</span><code>${esc(cfg?.resourceDir || '未设置')}</code></div>
-        <div class="c2-foot"><span>支持 .bat/.cmd/.ps1/.exe/.py 启动脚本</span><code>${p.railOn ? '运行中' : '静默'}</code></div>
-      </div>`;
+  ensureProjectPanels(p.id);
+  const panels = getPanelsState(p.id);
+  let active = state.projectPanelTab;
+  if (active !== 'overview' && !panels.tabs.includes(active as ProjectPanelKind)) active = 'overview';
+  const tabsHtml = col2TabsButtonsHtml(p.id, active);
+  // 提示词 / LoRA 面板只保留页签条与面板内容，不再重复显示项目标题、路径与启动脚本按钮区。
+  if (active === 'prompt') return col2TabsBarHtml(tabsHtml) + renderPromptPanelHtml(panels);
+  if (active === 'lora') return col2TabsBarHtml(tabsHtml) + renderLoraPanelHtml(panels);
+  return col2HeadHtml(p, tabsHtml) + projectOverviewFormHtml(getProjectConfigEntry(p.id), false);
+}
+
+function col2NewProjectHtml(): string {
+  return `
+    <div class="dock-tabs col2-tabs">
+      <button class="dock-tab active" type="button">项目概览</button>
+      <span class="dock-tools">
+        <button class="icon-btn" type="button" title="收起面板" aria-label="收起面板" data-action="toggle-col2"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+      </span>
+    </div>
+    <div class="po-new-head"><h2>新建项目</h2><span class="po-new-tag">填写完成后点「确认」</span></div>
+    ${projectOverviewFormHtml(undefined, true)}`;
+}
+
+/* ============================================================
+ * 项目概览右侧可添加标签面板：添加 ▼（提示词 / LoRA）
+ * ============================================================ */
+
+function emptyPanelsState(): ProjectPanelsState {
+  return { tabs: [], prompts: [], loras: [] };
+}
+
+function getPanelsState(pid: string): ProjectPanelsState {
+  let panels = state.projectPanels[pid];
+  if (!panels) {
+    panels = emptyPanelsState();
+    state.projectPanels[pid] = panels;
+  }
+  return panels;
+}
+
+function normalizeProjectPanels(raw: unknown): ProjectPanelsState {
+  const out = emptyPanelsState();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const obj = raw as Record<string, unknown>;
+  if (Array.isArray(obj.tabs)) {
+    for (const kind of obj.tabs) {
+      if ((kind === 'prompt' || kind === 'lora') && !out.tabs.includes(kind)) out.tabs.push(kind);
+    }
+  }
+  if (Array.isArray(obj.prompts)) {
+    for (const item of obj.prompts) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const p = item as Record<string, unknown>;
+      if (typeof p.id !== 'string' || !p.id.trim()) continue;
+      out.prompts.push({
+        id: p.id.trim(),
+        title: typeof p.title === 'string' ? p.title : '',
+        content: typeof p.content === 'string' ? p.content : '',
+        previewEnabled: p.previewEnabled !== false,
+        previewPath: typeof p.previewPath === 'string' ? p.previewPath : '',
+      });
+    }
+  }
+  if (Array.isArray(obj.loras)) {
+    for (const item of obj.loras) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const l = item as Record<string, unknown>;
+      if (typeof l.id !== 'string' || !l.id.trim()) continue;
+      out.loras.push({
+        id: l.id.trim(),
+        name: typeof l.name === 'string' ? l.name : '',
+        previewPath: typeof l.previewPath === 'string' ? l.previewPath : '',
+      });
+    }
+  }
+  if (out.prompts.length > 0 && !out.tabs.includes('prompt')) out.tabs.unshift('prompt');
+  if (out.loras.length > 0 && !out.tabs.includes('lora')) out.tabs.push('lora');
+  return out;
+}
+
+function ensureProjectPanels(pid: string): void {
+  if (!pid || state.projectPanelsLoaded[pid] || state.projectPanelsPending[pid]) return;
+  const api = getApi();
+  if (!api || typeof api.getProjectPanels !== 'function') {
+    state.projectPanelsLoaded[pid] = true;
+    return;
+  }
+  state.projectPanelsPending[pid] = true;
+  void api.getProjectPanels(pid).then((res) => {
+    state.projectPanelsPending[pid] = false;
+    if (!state.projectPanelsDirty[pid] && res && res.ok && res.panels) {
+      state.projectPanels[pid] = normalizeProjectPanels(res.panels);
+    }
+    state.projectPanelsLoaded[pid] = true;
+    if (state.wfProject === pid && !state.showProjectSettings && !state.projectAddOpen) renderCol2(true);
+  }).catch(() => {
+    state.projectPanelsPending[pid] = false;
+    state.projectPanelsLoaded[pid] = true;
+  });
+}
+
+const promptSaveTimers = new Map<string, number>();
+
+function schedulePromptSave(pid: string): void {
+  const prev = promptSaveTimers.get(pid);
+  if (prev) window.clearTimeout(prev);
+  const timer = window.setTimeout(() => {
+    promptSaveTimers.delete(pid);
+    void saveProjectPanelsNow(pid);
+  }, 260);
+  promptSaveTimers.set(pid, timer);
+}
+
+async function saveProjectPanelsNow(pid: string): Promise<boolean> {
+  const prev = promptSaveTimers.get(pid);
+  if (prev) {
+    window.clearTimeout(prev);
+    promptSaveTimers.delete(pid);
+  }
+  const panels = state.projectPanels[pid];
+  if (!panels) return true;
+  const api = getApi();
+  if (!api || typeof api.saveProjectPanels !== 'function') return true;
+  try {
+    const res = await api.saveProjectPanels(pid, {
+      tabs: panels.tabs.slice(),
+      prompts: panels.prompts.map((p) => ({ ...p })),
+      loras: panels.loras.map((l) => ({ ...l })),
+    });
+    if (!res || !res.ok) {
+      toast(res?.message || '保存提示词失败');
+      return false;
+    }
+    return true;
+  } catch {
+    toast('保存提示词失败');
+    return false;
+  }
+}
+
+let cachedPromptPreviewSize = 78;
+
+/** LoRA 名称多行输入框自适应高度：1–3 行，超过 3 行时固定 3 行并可内部滚动。 */
+function autoSizeLoraName(el: HTMLTextAreaElement): void {
+  const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 14.175;
+  const maxHeight = Math.ceil(lineHeight * 3);
+  el.style.height = 'auto';
+  const fullHeight = el.scrollHeight;
+  const nextHeight = Math.max(Math.ceil(lineHeight), Math.min(fullHeight, maxHeight));
+  el.style.height = `${nextHeight}px`;
+  el.style.overflowY = fullHeight > maxHeight + 0.5 ? 'auto' : 'hidden';
+}
+
+function syncLoraNameHeights(): void {
+  document.querySelectorAll<HTMLTextAreaElement>('.lora-name-input').forEach(autoSizeLoraName);
+}
+
+function syncPromptPreviewSize(): void {
+  const col2 = document.getElementById('col2');
+  if (!col2) return;
+  const btn = col2.querySelector<HTMLElement>('.c2-actions [data-action="open-ui"]');
+  if (btn && btn.offsetWidth > 0) cachedPromptPreviewSize = btn.offsetWidth;
+  const size = cachedPromptPreviewSize || 78;
+  col2.style.setProperty('--prompt-preview-size', `${size}px`);
+  syncLoraNameHeights();
+}
+
+function col2TabsButtonsHtml(pid: string, active: string): string {
+  const panels = getPanelsState(pid);
+  const parts: string[] = [];
+  const tab = (id: string, label: string): string =>
+    `<button class="dock-tab${active === id ? ' active' : ''}" type="button" role="tab" aria-selected="${active === id}" data-action="col2-panel-tab" data-tab="${id}">${label}</button>`;
+  parts.push(tab('overview', '项目概览'));
+  if (panels.tabs.includes('prompt')) parts.push(tab('prompt', '提示词'));
+  if (panels.tabs.includes('lora')) parts.push(tab('lora', 'LoRA'));
+  const menuOpen = state.panelAddMenuOpen;
+  const menu = menuOpen
+    ? `<div class="dock-add-menu" role="menu" aria-label="添加面板">
+        <button class="dock-add-item" type="button" role="menuitem" data-action="panel-add" data-kind="prompt">提示词</button>
+        <button class="dock-add-item" type="button" role="menuitem" data-action="panel-add" data-kind="lora">LoRA 面板</button>
+      </div>`
+    : '';
+  parts.push(`<span class="dock-add"><button class="dock-tab dock-add-btn${menuOpen ? ' active' : ''}" type="button" data-action="panel-add-menu" aria-haspopup="menu" aria-expanded="${menuOpen}" title="添加面板">添加<span class="dock-add-caret" aria-hidden="true">${ICON_CARET_DOWN}</span></button>${menu}</span>`);
+  return parts.join('');
+}
+
+function renderPromptItemHtml(item: PromptItem): string {
+  const enabled = item.previewEnabled;
+  const showImage = enabled && !!item.previewPath;
+  const previewBody = showImage
+    ? `<img src="lrc-media://local/?p=${encodeURIComponent(item.previewPath)}" alt="提示词预览图" draggable="false">`
+    : (enabled
+      ? `<span class="prompt-preview-placeholder">${ICON_IMAGE}<span>上传预览图</span></span>`
+      : '<span class="prompt-preview-off">已隐藏</span>');
+  return `
+    <div class="prompt-item" data-prompt-id="${esc(item.id)}">
+      <div class="prompt-preview-col">
+        <button class="prompt-preview-btn${enabled ? '' : ' is-hidden'}${showImage ? ' has-image' : ''}" type="button" data-action="prompt-upload-preview" data-prompt-id="${esc(item.id)}" title="${enabled ? '点击上传或更换预览图' : '预览图已隐藏，先点击眼睛图标启用'}" aria-label="上传预览图">${previewBody}</button>
+        <button class="prompt-eye-btn${enabled ? ' on' : ''}" type="button" data-action="prompt-toggle-preview" data-prompt-id="${esc(item.id)}" aria-pressed="${enabled}" title="${enabled ? '点击隐藏预览图（不启用）' : '点击启用预览图，并可上传'}" aria-label="${enabled ? '隐藏预览图' : '启用预览图'}">${enabled ? ICON_EYE : ICON_EYE_OFF}</button>
+      </div>
+      <div class="prompt-text-col">
+        <div class="prompt-title-row">
+          <input class="prompt-title-input" type="text" data-prompt-field="title" value="${esc(item.title)}" placeholder="提示词标题" aria-label="提示词标题" autocomplete="off" spellcheck="false" maxlength="120">
+          <button class="prompt-copy-btn" type="button" data-action="prompt-copy" data-prompt-id="${esc(item.id)}" data-field="title" title="复制标题" aria-label="复制提示词标题">${ICON_COPY}</button>
+        </div>
+        <div class="prompt-content-row">
+          <textarea class="prompt-content-input" data-prompt-field="content" placeholder="提示词正文…" aria-label="提示词正文" rows="3" spellcheck="false">${esc(item.content)}</textarea>
+          <button class="prompt-copy-btn" type="button" data-action="prompt-copy" data-prompt-id="${esc(item.id)}" data-field="content" title="复制正文" aria-label="复制提示词正文">${ICON_COPY}</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderPromptPanelHtml(panels: ProjectPanelsState): string {
+  const list = panels.prompts.length > 0
+    ? panels.prompts.map(renderPromptItemHtml).join('')
+    : '<div class="prompt-empty">还没有提示词。点下方「＋」添加第一条提示词和预览图。</div>';
+  return `
+    <div class="po-body prompt-panel" id="promptPanel">
+      <div class="prompt-panel-head"><span>提示词</span><small>${panels.prompts.length} 条</small></div>
+      <div class="prompt-list">${list}</div>
+      <button class="prompt-add-btn" type="button" data-action="prompt-add" title="添加提示词和预览图" aria-label="添加提示词">${ICON_PLUS}</button>
+    </div>`;
+}
+
+function renderLoraCardHtml(item: LoraItem): string {
+  const preview = item.previewPath
+    ? `<img src="lrc-media://local/?p=${encodeURIComponent(item.previewPath)}" alt="LoRA 预览图" draggable="false">`
+    : `<span class="lora-plus" aria-hidden="true">${ICON_PLUS}</span>`;
+  return `
+    <div class="lora-card" data-lora-id="${esc(item.id)}">
+      <button class="lora-preview-btn${item.previewPath ? ' has-image' : ''}" type="button" data-action="lora-upload-preview" data-lora-id="${esc(item.id)}" title="${item.previewPath ? '点击更换 LoRA 预览图' : '点击添加 LoRA 预览图'}" aria-label="添加或更换 LoRA 预览图">${preview}</button>
+      <div class="lora-name-row">
+        <textarea class="lora-name-input" rows="1" data-lora-field="name" placeholder="请输入Lora名称" aria-label="LoRA 名称" autocomplete="off" spellcheck="false" maxlength="200">${esc(item.name)}</textarea>
+        <button class="lora-copy-btn" type="button" data-action="lora-copy" data-lora-id="${esc(item.id)}" title="复制 LoRA 名称" aria-label="复制 LoRA 名称">${ICON_COPY}</button>
+      </div>
+    </div>`;
+}
+
+function renderLoraPanelHtml(panels: ProjectPanelsState): string {
+  const items = panels.loras.map(renderLoraCardHtml).join('');
+  // 末尾的添加占位框：未填写时它是唯一显示的框；每添加一个 LoRA 后自动出现下一个占位框。
+  const addCard = `
+    <div class="lora-card lora-card-add">
+      <button class="lora-preview-btn lora-add-btn" type="button" data-action="lora-add" title="添加 LoRA 预览图" aria-label="添加 LoRA 预览图"><span class="lora-plus" aria-hidden="true">${ICON_PLUS}</span></button>
+      <div class="lora-name-row">
+        <textarea class="lora-name-input" rows="1" placeholder="请输入Lora名称" readonly tabindex="-1" aria-label="LoRA 名称占位提示"></textarea>
+        <button class="lora-copy-btn" type="button" data-action="lora-copy" data-lora-id="" title="复制 LoRA 名称" aria-label="复制 LoRA 名称">${ICON_COPY}</button>
+      </div>
+    </div>`;
+  return `
+    <div class="po-body prompt-panel lora-panel" id="loraPanel">
+      <div class="prompt-panel-head"><span>LoRA</span><small>${panels.loras.length} 个</small></div>
+      <div class="lora-grid">${items}${addCard}</div>
+    </div>`;
+}
+
+async function addProjectPanelAction(kind: ProjectPanelKind): Promise<void> {
+  const pid = state.wfProject;
+  if (!pid) return;
+  const panels = getPanelsState(pid);
+  state.projectPanelsDirty[pid] = true;
+  if (!panels.tabs.includes(kind)) {
+    panels.tabs.push(kind);
+    await saveProjectPanelsNow(pid);
+  }
+  state.projectPanelTab = kind;
+  state.panelAddMenuOpen = false;
+  state.showProjectSettings = false;
+  state.projectAddOpen = false;
+  renderCol2(false);
+  syncPromptPreviewSize();
+}
+
+function addPromptItem(pid: string): void {
+  if (!pid) return;
+  const panels = getPanelsState(pid);
+  const id = `prompt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  panels.prompts.push({ id, title: '', content: '', previewEnabled: true, previewPath: '' });
+  state.projectPanelsDirty[pid] = true;
+  void saveProjectPanelsNow(pid);
+  renderCol2(false);
+  syncPromptPreviewSize();
+  window.setTimeout(() => {
+    document.querySelector<HTMLInputElement>(`.prompt-item[data-prompt-id="${id}"] .prompt-title-input`)?.focus();
+  }, 0);
+}
+
+function findPromptItem(pid: string, promptId: string): PromptItem | undefined {
+  return state.projectPanels[pid]?.prompts.find((p) => p.id === promptId);
+}
+
+async function togglePromptPreview(promptId: string): Promise<void> {
+  const pid = state.wfProject;
+  const item = findPromptItem(pid, promptId);
+  if (!item) return;
+  item.previewEnabled = !item.previewEnabled;
+  state.projectPanelsDirty[pid] = true;
+  renderCol2(true);
+  syncPromptPreviewSize();
+  const ok = await saveProjectPanelsNow(pid);
+  if (!ok) toast('保存预览图开关失败');
+}
+
+async function uploadPromptPreview(promptId: string): Promise<void> {
+  const pid = state.wfProject;
+  const item = findPromptItem(pid, promptId);
+  if (!item) return;
+  if (!item.previewEnabled) {
+    toast('预览图已隐藏，请先点击眼睛图标启用');
+    return;
+  }
+  const api = getApi();
+  if (!api || typeof api.pickPromptPreview !== 'function') {
+    toast('未连接主进程，无法上传预览图');
+    return;
+  }
+  try {
+    const res = await api.pickPromptPreview(pid, promptId);
+    if (res?.canceled) return;
+    if (!res || !res.ok) {
+      toast(res?.message || '上传预览图失败');
+      return;
+    }
+    item.previewPath = res.previewPath || item.previewPath;
+    item.previewEnabled = true;
+    state.projectPanelsDirty[pid] = true;
+    await saveProjectPanelsNow(pid);
+    renderCol2(true);
+    syncPromptPreviewSize();
+    toast('已上传预览图');
+  } catch {
+    toast('上传预览图失败');
+  }
+}
+
+async function copyPromptField(promptId: string, field: 'title' | 'content'): Promise<void> {
+  const pid = state.wfProject;
+  const item = findPromptItem(pid, promptId);
+  if (!item) return;
+  const text = field === 'title' ? item.title : item.content;
+  if (!text.trim()) {
+    toast(field === 'title' ? '标题为空，无法复制' : '提示词正文为空，无法复制');
+    return;
+  }
+  const ok = await copyTextToClipboard(text);
+  toast(ok ? (field === 'title' ? '已复制标题' : '已复制提示词正文') : '复制失败');
+}
+
+function findLoraItem(pid: string, loraId: string): LoraItem | undefined {
+  return state.projectPanels[pid]?.loras.find((l) => l.id === loraId);
+}
+
+async function uploadLoraPreview(loraId: string, isNew: boolean): Promise<void> {
+  const pid = state.wfProject;
+  if (!pid) return;
+  const api = getApi();
+  if (!api || typeof api.pickLoraPreview !== 'function') {
+    toast('未连接主进程，无法添加 LoRA 预览图');
+    return;
+  }
+  const id = isNew ? `lora-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}` : loraId;
+  try {
+    const res = await api.pickLoraPreview(pid, id);
+    if (res?.canceled) return;
+    if (!res || !res.ok || !res.previewPath) {
+      toast(res?.message || '添加 LoRA 预览图失败');
+      return;
+    }
+    const panels = getPanelsState(pid);
+    state.projectPanelsDirty[pid] = true;
+    if (isNew) {
+      panels.loras.push({ id, name: '', previewPath: res.previewPath });
+    } else {
+      const item = findLoraItem(pid, id);
+      if (!item) return;
+      item.previewPath = res.previewPath;
+    }
+    await saveProjectPanelsNow(pid);
+    renderCol2(true);
+    syncPromptPreviewSize();
+    toast(isNew ? '已添加 LoRA' : '已更换 LoRA 预览图');
+  } catch {
+    toast('添加 LoRA 预览图失败');
+  }
+}
+
+async function copyLoraName(loraId: string): Promise<void> {
+  const pid = state.wfProject;
+  const item = findLoraItem(pid, loraId);
+  if (!item || !item.name.trim()) {
+    toast('LoRA 名称为空，无法复制');
+    return;
+  }
+  const ok = await copyTextToClipboard(item.name);
+  toast(ok ? '已复制 LoRA 名称' : '复制失败');
 }
 function renderEmbedSettingsHtml(): string {
   return `
@@ -2035,51 +2513,22 @@ function renderZoomSettingsHtml(): string {
 
 function renderProjectSettingsHtml(): string {
   const entries = state.projectConfig.custom;
-  const rows = entries.map((e) => {
-    const embedded = e.source === 'embedded';
-    return `
-    <div class="ps-row${e.hidden ? ' is-hidden' : ''}" data-project-id="${esc(e.id)}" data-project-source="${embedded ? 'embedded' : 'custom'}">
-      <div class="ps-row-head">
-        <b title="${esc(e.shortName)} · ${esc(e.name)}">${esc(e.shortName)}<span class="ps-head-name"> · ${esc(e.name)}</span></b>
-        ${embedded ? '<span class="ps-source-tag" title="由本地可插拔项目模块加载">内嵌</span>' : ''}
-        <button class="ps-visibility${e.hidden ? '' : ' on'}" type="button" role="switch" aria-checked="${e.hidden ? 'false' : 'true'}" aria-label="${e.hidden ? '显示' : '隐藏'}项目：${esc(e.shortName)} · ${esc(e.name)}" data-action="project-toggle-hidden" data-id="${esc(e.id)}" title="${e.hidden ? '已隐藏，点击显示' : '显示中，点击隐藏'}"><span class="ps-visibility-label">${e.hidden ? '隐藏' : '显示'}</span><span class="ps-switch" aria-hidden="true"><i></i></span></button>
-        ${embedded ? '' : `<button class="ps-mini danger" type="button" data-action="project-delete" data-id="${esc(e.id)}" title="删除项目">删除</button>`}
-      </div>
-      <label class="ps-label"><span>简称</span><input class="field ps-input" data-ps-field="shortName" value="${esc(e.shortName)}" placeholder="左栏上方大字，如 音效" autocomplete="off" spellcheck="false"></label>
-      <label class="ps-label"><span>项目名</span><input class="field ps-input" data-ps-field="name" value="${esc(e.name)}" placeholder="左栏下方小字，如 SFX" autocomplete="off" spellcheck="false"></label>
-      <label class="ps-label"><span>启动路径</span><input class="field ps-input" data-ps-field="launchPath" value="${esc(e.launchPath)}" placeholder="工作目录或启动入口路径" autocomplete="off" spellcheck="false"></label>
-      <label class="ps-label"><span>启动脚本</span><input class="field ps-input" data-ps-field="script" value="${esc(e.script)}" placeholder=".bat / .ps1 / .exe / .py" autocomplete="off" spellcheck="false"></label>
-      <label class="ps-label"><span>资源目录</span><input class="field ps-input" data-ps-field="resourceDir" value="${esc(e.resourceDir)}" placeholder="可选；填写后顶部项目栏出现" autocomplete="off" spellcheck="false"></label>
-      <div class="ps-row-actions"><button class="btn compact primary" type="button" data-action="project-save" data-id="${esc(e.id)}">保存</button></div>
-    </div>`;
-  }).join('');
-  const addForm = state.projectAddOpen ? `
-      <div class="ps-add" id="psAddForm">
-        <label class="ps-label"><span>简称</span><input class="field ps-input" data-add-field="shortName" placeholder="左栏上方大字，如 音效" autocomplete="off" spellcheck="false"></label>
-        <label class="ps-label"><span>项目名</span><input class="field ps-input" data-add-field="name" placeholder="左栏下方小字，如 SFX" autocomplete="off" spellcheck="false"></label>
-        <label class="ps-label"><span>启动脚本</span><input class="field ps-input" data-add-field="script" placeholder=".bat / .ps1 / .exe / .py 路径" autocomplete="off" spellcheck="false"></label>
-        <label class="ps-label"><span>启动路径</span><input class="field ps-input" data-add-field="launchPath" placeholder="工作目录（可留空）" autocomplete="off" spellcheck="false"></label>
-        <label class="ps-label"><span>资源目录</span><input class="field ps-input" data-add-field="resourceDir" placeholder="可选；填写后顶部出现资源项目" autocomplete="off" spellcheck="false"></label>
-        <div class="ps-add-actions"><button class="btn compact primary" type="button" data-action="project-add">确定添加</button><button class="btn compact" type="button" data-action="project-add-cancel">取消</button></div>
-      </div>` : '';
+  const hiddenRows = entries.filter((e) => e.hidden).map((e) => `
+    <div class="ps-hidden-row" data-project-id="${esc(e.id)}">
+      <span class="ps-hidden-name" title="${esc(e.shortName)} · ${esc(e.name)}">${esc(e.shortName)}<span class="ps-head-name"> · ${esc(e.name)}</span></span>
+      <button class="btn compact" type="button" data-action="project-toggle-hidden" data-id="${esc(e.id)}">显示</button>
+    </div>`).join('');
+  const hiddenSection = hiddenRows
+    ? `<div class="ps-section-head"><span>隐藏的项目</span><small>${entries.filter((e) => e.hidden).length} 个</small></div><div class="ps-hidden-list">${hiddenRows}</div>`
+    : '';
   return `
     ${settingsTabsHtml('projects')}
     <div class="ps-body" id="settingsPanel-projects" role="tabpanel" aria-labelledby="settingsTab-projects">
       ${renderZoomSettingsHtml()}
-      <div class="ps-section-head"><span>已有项目</span><span class="ps-head-right"><small>${entries.length} 个</small><button class="ps-plus" type="button" data-action="project-add-open" title="添加项目" aria-label="添加项目">＋</button></span></div>
-      ${rows}
-      ${addForm}
+      ${hiddenSection}
       ${renderEmbedSettingsHtml()}
       ${renderRelaySettingsHtml()}
     </div>`;
-}
-
-function findProjectRow(id: string): HTMLElement | null {
-  const rows = document.querySelectorAll<HTMLElement>('.ps-row');
-  for (const row of rows) {
-    if (row.dataset.projectId === id) return row;
-  }
-  return null;
 }
 
 async function loadEmbedSettings(): Promise<void> {
@@ -2123,87 +2572,105 @@ async function saveEmbedSettingsFromForm(): Promise<void> {
   }
 }
 
-async function persistProjectRow(id: string): Promise<void> {
-  const cfg = getProjectConfigEntry(id);
-  const row = findProjectRow(id);
-  if (!cfg || !row) return;
-  const val = (field: string): string => (row.querySelector<HTMLInputElement>(`[data-ps-field="${field}"]`)?.value ?? '').trim();
-  const shortName = val('shortName');
-  const name = val('name');
-  if (!shortName) {
+function focusOverviewField(field: string): void {
+  document.querySelector<HTMLInputElement>(`#projectOverviewForm [data-po-field="${field}"]`)?.focus();
+}
+
+function openNewProjectOverview(): void {
+  state.showProjectSettings = false;
+  state.projectAddOpen = true;
+  state.projectPanelTab = 'overview';
+  state.panelAddMenuOpen = false;
+  state.col2Collapsed = false;
+  renderRail();
+  renderCol2(false);
+  focusOverviewField('shortName');
+}
+
+/** 项目概览「确认」：新建则添加项目，已有项目则保存原地修改。简称与项目名必填。 */
+async function confirmProjectOverview(): Promise<void> {
+  const form = document.getElementById('projectOverviewForm') as HTMLFormElement | null;
+  if (!form) return;
+  const isNew = form.dataset.projectNew === '1';
+  const id = form.dataset.projectId ?? '';
+  const val = (field: string): string => (form.querySelector<HTMLInputElement>(`[data-po-field="${field}"]`)?.value ?? '').trim();
+  const payload = { shortName: val('shortName'), name: val('name'), launchPath: val('launchPath'), script: val('script'), resourceDir: val('resourceDir') };
+  if (!payload.shortName) {
     toast('请填写简称');
+    focusOverviewField('shortName');
     return;
   }
-  if (!name) {
+  if (!payload.name) {
     toast('请填写项目名');
+    focusOverviewField('name');
     return;
   }
-  const patch = { shortName, name, launchPath: val('launchPath'), script: val('script'), resourceDir: val('resourceDir') };
   const api = getApi();
-  if (!api || typeof api.updateProject !== 'function') {
+  if (!api) {
     toast('未连接主进程');
     return;
   }
-  const prevAsset = state.project;
+  if (isNew) {
+    if (typeof api.addProject !== 'function') {
+      toast('未连接主进程，无法添加项目');
+      return;
+    }
+    try {
+      const res = await api.addProject(payload);
+      if (!res.ok) {
+        toast(res.message || '添加项目失败');
+        return;
+      }
+      const newId = typeof (res.project as { id?: unknown } | undefined)?.id === 'string' ? String((res.project as { id: string }).id) : '';
+      state.projectAddOpen = false;
+      state.showProjectSettings = false;
+      if (res.config) applyProjectConfig(res.config, true);
+      else await loadProjectConfig();
+      if (newId) {
+        state.wfProject = newId;
+        renderRail();
+        renderCol2(false);
+        const entry = getProjectConfigEntry(newId);
+        if (entry && entry.resourceDir) {
+          if (state.project !== newId) switchAssetProject(newId);
+          else {
+            renderFolderHead();
+            void openProjectAssets(newId, true);
+            void refreshEmbedTags(newId);
+          }
+        }
+        void probeOneProject(newId);
+      }
+      toast(`已添加项目：${payload.shortName}`);
+    } catch {
+      toast('添加项目失败');
+    }
+    return;
+  }
+  if (!id || !getProjectConfigEntry(id)) {
+    toast('找不到该项目');
+    return;
+  }
+  if (typeof api.updateProject !== 'function') {
+    toast('未连接主进程');
+    return;
+  }
   try {
-    const res = await api.updateProject(id, patch);
+    const res = await api.updateProject(id, payload);
     if (!res.ok) {
-      toast(res.message || '保存项目设置失败');
+      toast(res.message || '保存项目失败');
       return;
     }
     if (res.config) applyProjectConfig(res.config, true);
     else await loadProjectConfig();
     delete state.assetsCache[id];
     delete state.assetsPending[id];
-    toast(`已保存项目设置：${shortName}`);
-    if (state.project === id) {
-      renderFolderHead();
-      void openProjectAssets(id, true);
-    } else if (state.project !== prevAsset) {
-      void openProjectAssets(state.project, true);
-    }
+    toast(`已保存项目：${payload.shortName}`);
+    renderFolderHead();
+    if (state.project) void openProjectAssets(state.project, true);
+    void probeOneProject(id);
   } catch {
-    toast('保存项目设置失败');
-  }
-}
-
-async function addProjectFromForm(): Promise<void> {
-  const form = document.getElementById('psAddForm');
-  if (!form) return;
-  const val = (field: string): string => (form.querySelector<HTMLInputElement>(`[data-add-field="${field}"]`)?.value ?? '').trim();
-  const payload = { shortName: val('shortName'), name: val('name'), script: val('script'), launchPath: val('launchPath'), resourceDir: val('resourceDir') };
-  if (!payload.shortName) {
-    toast('请填写简称');
-    return;
-  }
-  if (!payload.name) {
-    toast('请填写项目名');
-    return;
-  }
-  const api = getApi();
-  if (!api || typeof api.addProject !== 'function') {
-    toast('未连接主进程，无法添加项目');
-    return;
-  }
-  try {
-    const res = await api.addProject(payload);
-    if (!res.ok) {
-      toast(res.message || '添加项目失败');
-      return;
-    }
-    const newId = res.project?.id || '';
-    state.projectAddOpen = false;
-    if (res.config) applyProjectConfig(res.config, true);
-    else await loadProjectConfig();
-    if (newId) void probeOneProject(newId);
-    if (state.project) {
-      renderFolderHead();
-      void openProjectAssets(state.project, true);
-      void refreshEmbedTags(state.project);
-    }
-    toast(`已添加项目：${payload.shortName}`);
-  } catch {
-    toast('添加项目失败');
+    toast('保存项目失败');
   }
 }
 
@@ -2225,7 +2692,7 @@ async function toggleProjectHiddenAction(id: string): Promise<void> {
     }
     if (res.config) applyProjectConfig(res.config, true);
     else await loadProjectConfig();
-    toast(nextHidden ? `已隐藏：${cfg.shortName}` : `已显示：${cfg.shortName}`);
+    toast(nextHidden ? `已隐藏：${cfg.shortName}（可在「项目设置」的隐藏项目中恢复）` : `已显示：${cfg.shortName}`);
     if (state.project !== prevAsset) {
       renderFolderHead();
       void openProjectAssets(state.project, true);
@@ -2238,10 +2705,6 @@ async function toggleProjectHiddenAction(id: string): Promise<void> {
 async function deleteProjectAction(id: string): Promise<void> {
   const cfg = getProjectConfigEntry(id);
   if (!cfg) return;
-  if (cfg.source === 'embedded') {
-    toast('内嵌项目由本地模块提供，不能在这里删除；可关闭显示开关');
-    return;
-  }
   const api = getApi();
   if (!api || typeof api.deleteProject !== 'function') {
     toast('未连接主进程，无法删除项目');
@@ -2254,6 +2717,8 @@ async function deleteProjectAction(id: string): Promise<void> {
       toast(res.message || '删除项目失败');
       return;
     }
+    // 删除后当前项目可能切换（applyProjectConfig 内重新选择）；保证不再停留在新建表单。
+    state.projectAddOpen = false;
     if (res.config) applyProjectConfig(res.config, true);
     else await loadProjectConfig();
     delete state.assetsCache[id];
@@ -2289,13 +2754,18 @@ function renderCol2(_preserveScroll = false): void {
     else container.innerHTML = renderProjectSettingsHtml();
     return;
   }
+  if (state.projectAddOpen) {
+    container.innerHTML = col2NewProjectHtml();
+    return;
+  }
   const p = getProjectDef(state.wfProject);
   if (!p) {
-    // 应用不再内置任何项目：没有项目时第二栏显示引导，工作区保持为空
-    container.innerHTML = `<div class="col-empty" role="status"><b>还没有项目</b><span>点左下角齿轮打开「项目设置」，再点右上角「＋」添加第一个项目。</span></div>`;
+    // 没有项目时第二栏显示引导：从最左侧项目栏底部的「＋」新建。
+    container.innerHTML = `<div class="col-empty" role="status"><b>还没有项目</b><span>点最左侧栏底部的「＋」，在项目概览里填写并点「确认」添加第一个项目。</span></div>`;
     return;
   }
   container.innerHTML = col2Html(p);
+  syncPromptPreviewSize();
 }
 
 /* ============================================================
@@ -4245,7 +4715,7 @@ async function fetchProjectAssets(pid: string, force = false): Promise<ProjectAs
     exists: false,
     folders: [],
     files: [],
-    message: pid ? '尚未配置资源目录 · 请在「项目设置」中填写' : '还没有项目 · 在「项目设置」中点 ＋ 添加',
+    message: pid ? '尚未配置资源目录 · 请在右侧「项目概览」中填写' : '还没有项目 · 点左侧栏底部的 ＋ 新建',
   };
   if (!pid) {
     // 已清空所有项目：不展示任何示例或旧项目资源，只给出空状态
@@ -5378,11 +5848,11 @@ async function refreshCurrentAssets(): Promise<void> {
 async function openUiAction(): Promise<void> {
   const p = getProjectDef(state.wfProject);
   if (!p) {
-    toast('还没有项目，请在「项目设置」中点击 ＋ 添加');
+    toast('还没有项目，请点击左侧栏底部的 ＋ 新建项目');
     return;
   }
   if (!hasLaunchConfig(p)) {
-    toast('尚未配置启动路径或脚本，请在「项目设置」中填写');
+    toast('尚未配置启动路径或脚本，请在右侧「项目概览」中填写');
     return;
   }
   const api = getApi();
@@ -6379,6 +6849,10 @@ async function openAssetExternally(path: string): Promise<void> {
 function handleClick(e: MouseEvent): void {
   const target = e.target instanceof Element ? e.target : null;
   if (!target) return;
+  if (state.panelAddMenuOpen && !target.closest('.dock-add')) {
+    state.panelAddMenuOpen = false;
+    renderCol2(true);
+  }
   if (target.closest('#toastUndoBtn')) {
     e.preventDefault();
     e.stopPropagation();
@@ -6709,14 +7183,15 @@ function handleClick(e: MouseEvent): void {
       return;
     }
     if (pid && getProjectDef(pid)) {
-      if (state.showProjectSettings) {
+      if (state.showProjectSettings || state.projectAddOpen || pid !== state.wfProject) {
         state.showProjectSettings = false;
+        state.projectAddOpen = false;
+        state.projectPanelTab = 'overview';
+        state.panelAddMenuOpen = false;
         state.settingsTab = 'projects';
         if (pid !== state.wfProject) state.wfProject = pid;
         renderRail();
         renderCol2(false);
-      } else if (pid !== state.wfProject) {
-        switchWorkflowProject(pid);
       }
     }
     return;
@@ -6835,7 +7310,7 @@ function handleClick(e: MouseEvent): void {
     toast(p ? `查看日志（${p.title} supervisor 待接入）` : '还没有项目');
   } else if (action === 'open-dir') {
     const targetPath = getProjectDef(state.wfProject)?.path.trim() ?? '';
-    toast(targetPath ? `打开目录：${targetPath}（待接入）` : '尚未配置项目目录，请在「项目设置」中填写');
+    toast(targetPath ? `打开目录：${targetPath}（待接入）` : '尚未配置项目目录，请在右侧「项目概览」中填写');
   } else if (action === 'stop') {
     void stopCurrentProject();
   } else if (action === 'refresh-wf') {
@@ -6879,28 +7354,58 @@ function handleClick(e: MouseEvent): void {
     void copyAgentBlock('cli');
   } else if (action === 'open-project-settings') {
     state.showProjectSettings = true;
+    state.projectAddOpen = false;
+    state.projectPanelTab = 'overview';
+    state.panelAddMenuOpen = false;
     state.settingsTab = 'projects';
     state.col2Collapsed = false;
     renderRail();
     renderCol2(false);
     void loadEmbedSettings();
-  } else if (action === 'project-save') {
-    void persistProjectRow(actionEl.dataset.id ?? '');
-  } else if (action === 'project-add') {
-    void addProjectFromForm();
-  } else if (action === 'project-add-open') {
-    state.projectAddOpen = true;
-    renderCol2(true);
-    document.querySelector<HTMLInputElement>('#psAddForm [data-add-field="shortName"]')?.focus();
-  } else if (action === 'project-add-cancel') {
-    state.projectAddOpen = false;
-    renderCol2(true);
+  } else if (action === 'project-new-open') {
+    openNewProjectOverview();
+  } else if (action === 'col2-panel-tab') {
+    const rawTab = actionEl.dataset.tab;
+    state.projectPanelTab = rawTab === 'prompt' || rawTab === 'lora' ? rawTab : 'overview';
+    state.panelAddMenuOpen = false;
+    renderCol2(false);
+    syncPromptPreviewSize();
+  } else if (action === 'panel-add-menu') {
+    state.panelAddMenuOpen = !state.panelAddMenuOpen;
+    renderCol2(false);
+  } else if (action === 'panel-add') {
+    void addProjectPanelAction(actionEl.dataset.kind === 'lora' ? 'lora' : 'prompt');
+  } else if (action === 'prompt-add') {
+    addPromptItem(state.wfProject);
+  } else if (action === 'prompt-toggle-preview') {
+    void togglePromptPreview(actionEl.dataset.promptId ?? '');
+  } else if (action === 'prompt-upload-preview') {
+    void uploadPromptPreview(actionEl.dataset.promptId ?? '');
+  } else if (action === 'prompt-copy') {
+    void copyPromptField(actionEl.dataset.promptId ?? '', actionEl.dataset.field === 'content' ? 'content' : 'title');
+  } else if (action === 'lora-add') {
+    void uploadLoraPreview('', true);
+  } else if (action === 'lora-upload-preview') {
+    const loraId = actionEl.dataset.loraId ?? '';
+    if (loraId) void uploadLoraPreview(loraId, false);
+  } else if (action === 'lora-copy') {
+    void copyLoraName(actionEl.dataset.loraId ?? '');
+  } else if (action === 'project-overview-hide') {
+    const id = actionEl.dataset.id ?? '';
+    if (id) void toggleProjectHiddenAction(id);
+  } else if (action === 'project-overview-delete') {
+    const id = actionEl.dataset.id ?? '';
+    if (id) void deleteProjectAction(id);
+    else {
+      state.projectAddOpen = false;
+      renderRail();
+      renderCol2(false);
+      toast('已取消新建项目');
+    }
   } else if (action === 'embed-settings-save') {
     void saveEmbedSettingsFromForm();
   } else if (action === 'project-toggle-hidden') {
     void toggleProjectHiddenAction(actionEl.dataset.id ?? '');
-  } else if (action === 'project-delete') {
-    void deleteProjectAction(actionEl.dataset.id ?? '');
   } else if (action === 'edit-folder-path') {
     state.editingPath = true;
     renderFolderHead();
@@ -7392,6 +7897,19 @@ function init(): void {
   void loadProjectConfig();
   void openProjectAssets(state.project);
   // Agent 面板与嵌入模型路径只在打开对应设置页时加载，减少启动期 IPC 与文件读取。
+  const bridgeApi = getApi();
+  if (bridgeApi && typeof bridgeApi.onDataChanged === 'function') {
+    bridgeApi.onDataChanged(() => {
+      // CLI / MCP 在后台改动项目或提示词/LoRA 面板后，界面自动重新载入。
+      state.projectPanels = {};
+      state.projectPanelsLoaded = {};
+      state.projectPanelsPending = {};
+      state.projectPanelsDirty = {};
+      void loadProjectConfig().then(() => {
+        if (state.wfProject && !state.showProjectSettings && !state.projectAddOpen) ensureProjectPanels(state.wfProject);
+      });
+    });
+  }
 
   const titlebar = document.querySelector<HTMLElement>('.titlebar');
   titlebar?.addEventListener('dblclick', (e) => {
@@ -7450,12 +7968,43 @@ function init(): void {
   // 滚动 / 窗口失焦时收起接力菜单与选项栏下拉
   document.addEventListener('scroll', () => { closeRelayMenu(); closeOptionMenus(); }, true);
   window.addEventListener('blur', () => { closeRelayMenu(); closeOptionMenus(); });
-  window.addEventListener('resize', () => { closeRelayMenu(); closeOptionMenus(); });
+  window.addEventListener('resize', () => { closeRelayMenu(); closeOptionMenus(); syncPromptPreviewSize(); });
   document.addEventListener('submit', (e) => {
     const form = e.target instanceof HTMLFormElement ? e.target : null;
     if (form?.id === 'agentNameForm') {
       e.preventDefault();
       void saveAgentNameFromForm();
+    } else if (form?.id === 'projectOverviewForm') {
+      e.preventDefault();
+      void confirmProjectOverview();
+    }
+  });
+  document.addEventListener('input', (e) => {
+    const target = e.target instanceof HTMLElement ? e.target : null;
+    if (!target) return;
+    const field = target.getAttribute('data-prompt-field');
+    const pid = state.wfProject;
+    if (field === 'title' || field === 'content') {
+      const itemEl = target.closest<HTMLElement>('.prompt-item');
+      const prompt = findPromptItem(pid, itemEl?.dataset.promptId ?? '');
+      if (!prompt) return;
+      prompt[field] = (target as HTMLInputElement | HTMLTextAreaElement).value;
+    } else if (target.getAttribute('data-lora-field') === 'name') {
+      const itemEl = target.closest<HTMLElement>('.lora-card');
+      const lora = findLoraItem(pid, itemEl?.dataset.loraId ?? '');
+      if (!lora) return;
+      lora.name = (target as HTMLTextAreaElement).value;
+      autoSizeLoraName(target as HTMLTextAreaElement);
+    } else {
+      return;
+    }
+    state.projectPanelsDirty[pid] = true;
+    schedulePromptSave(pid);
+  });
+  document.addEventListener('focusout', (e) => {
+    const target = e.target instanceof HTMLElement ? e.target : null;
+    if ((target?.getAttribute('data-prompt-field') || target?.getAttribute('data-lora-field')) && state.wfProject) {
+      void saveProjectPanelsNow(state.wfProject);
     }
   });
   document.addEventListener('dblclick', (e) => {

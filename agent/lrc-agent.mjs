@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const SERVER_INFO = { name: 'local-resource-console', version: '0.1.0' };
-const TOOL_NAMES = ['list_projects', 'project_control', 'search_tags', 'find_resources'];
+const TOOL_NAMES = ['list_projects', 'project_control', 'search_tags', 'find_resources', 'search_semantic', 'get_selection', 'get_view', 'list_collections', 'get_collection', 'project_manage', 'get_project_panels', 'manage_project_panels'];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function userDataDir() {
@@ -274,6 +274,72 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'project_manage',
+    description: '管理项目（对应项目概览）：action=add 新增项目（shortName 简称、name 项目名必填，可带 launchPath/script/resourceDir）；update 修改已填写的字段（project + 任意字段）；hide/show 隐藏或显示项目；delete 直接删除项目（内嵌项目会从本地模块移除，不弹确认）。project 可传 id、简称或项目名。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['add', 'update', 'hide', 'show', 'delete'], description: '要执行的动作' },
+        project: { type: 'string', description: '已有项目 id、简称或项目名；add 不需要' },
+        shortName: { type: 'string', description: '简称（左栏上方大字）' },
+        name: { type: 'string', description: '项目名（左栏下方小字）' },
+        launchPath: { type: 'string', description: '启动路径' },
+        script: { type: 'string', description: '启动脚本路径' },
+        resourceDir: { type: 'string', description: '资源目录' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_project_panels',
+    description: '读取项目的提示词面板与 LoRA 面板内容：返回 tabs（已添加页签）、prompts（id/title/content/previewEnabled/previewPath）与 loras（id/name/previewPath），以及保存所在的安装目录位置。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: '项目 id、简称或项目名' },
+      },
+      required: ['project'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'manage_project_panels',
+    description: '操作提示词 / LoRA 面板：action=add_tab 添加页签（project + kind=prompt|lora）；save 保存面板（project，可传 tabs、prompts、loras，未传的数组保持原值；传入的数组会整体替换；条目可带 previewSource=本地图片路径 自动复制到安装目录）；set_preview 设置/更换/清除某个条目的预览图（project, itemType=prompt|lora, itemId, sourcePath；sourcePath 为空字符串表示清除；prompt 可用 previewEnabled 控制启用/隐藏）。返回最新面板内容。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: '项目 id、简称或项目名' },
+        action: { type: 'string', enum: ['add_tab', 'save', 'set_preview'] },
+        kind: { type: 'string', enum: ['prompt', 'lora'], description: 'add_tab 时必填' },
+        tabs: { type: 'array', items: { type: 'string', enum: ['prompt', 'lora'] } },
+        prompts: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' }, title: { type: 'string' }, content: { type: 'string' },
+              previewEnabled: { type: 'boolean' }, previewPath: { type: 'string' }, previewSource: { type: 'string' },
+            },
+          },
+        },
+        loras: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { id: { type: 'string' }, name: { type: 'string' }, previewPath: { type: 'string' }, previewSource: { type: 'string' } },
+          },
+        },
+        itemType: { type: 'string', enum: ['prompt', 'lora'] },
+        itemId: { type: 'string' },
+        sourcePath: { type: 'string' },
+        previewEnabled: { type: 'boolean' },
+      },
+      required: ['project', 'action'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 async function callMcpTool(name, args = {}) {
@@ -332,6 +398,22 @@ async function callMcpTool(name, args = {}) {
     if (typeof args.collection !== 'string' || !args.collection.trim()) throw new Error('缺少 collection（收藏集 id 或名称）');
     return bridgeRequest('POST', '/v1/collections/items', { collection: args.collection }, 'mcp', 30000);
   }
+  if (name === 'project_manage') {
+    const payload = { action: args.action };
+    if (args.project !== undefined) payload.project = args.project;
+    for (const key of ['shortName', 'name', 'launchPath', 'script', 'resourceDir']) {
+      if (args[key] !== undefined) payload[key] = args[key];
+    }
+    return bridgeRequest('POST', '/v1/projects/manage', payload, 'mcp', 60000);
+  }
+  if (name === 'get_project_panels') {
+    if (typeof args.project !== 'string' || !args.project.trim()) throw new Error('缺少 project（项目 id、简称或项目名）');
+    return bridgeRequest('POST', '/v1/project-panels/get', { project: args.project }, 'mcp', 30000);
+  }
+  if (name === 'manage_project_panels') {
+    if (typeof args.project !== 'string' || !args.project.trim()) throw new Error('缺少 project（项目 id、简称或项目名）');
+    return bridgeRequest('POST', '/v1/project-panels/manage', { ...args }, 'mcp', 30000);
+  }
   throw new Error(`未知工具「${name}」；可用：${TOOL_NAMES.join(', ')}`);
 }
 
@@ -349,7 +431,7 @@ async function handleMcpRequest(msg) {
         protocolVersion: ver,
         capabilities: { tools: { listChanged: false } },
         serverInfo: SERVER_INFO,
-        instructions: '本机资源管理器：先 list_projects 获取项目 id/名称；用 project_control 的 status/start/stop 查看或运行项目；用 search_tags 搜索媒体标签，再用 find_resources 取真实绝对路径；用 search_semantic 按自然语言语义找资源；用 get_selection 读取用户在界面当前选中的文件，用 get_view 读取用户此刻的视图上下文（项目/文件夹/搜索/筛选/收藏集/可见项前 N 条），用 list_collections / get_collection 读取智能或静态收藏集。当本机资源管理器未启动时，首次调用会自动启动后台服务。',
+        instructions: '本机资源管理器：先 list_projects 获取项目 id/名称；用 project_control 的 status/start/stop 查看或运行项目；用 project_manage 新增/修改/隐藏/删除项目；用 get_project_panels 读取提示词与 LoRA 面板，用 manage_project_panels 添加页签、保存提示词/LoRA、导入或清除预览图；用 search_tags 搜索媒体标签，再用 find_resources 取真实绝对路径；用 search_semantic 按自然语言语义找资源；用 get_selection 读取用户在界面当前选中的文件，用 get_view 读取用户此刻的视图上下文（项目/文件夹/搜索/筛选/收藏集/可见项前 N 条），用 list_collections / get_collection 读取智能或静态收藏集。当本机资源管理器未启动时，首次调用会自动启动后台服务。',
       },
     };
   }
@@ -399,7 +481,7 @@ function runMcp() {
 
 const BOOLEAN_FLAGS = new Set(['json', 'any', 'visible', 'help']);
 const MULTI_FLAGS = new Set(['tag']);
-const VALUE_FLAGS = new Set(['project', 'limit', 'offset', 'query', 'kind']);
+const VALUE_FLAGS = new Set(['project', 'limit', 'offset', 'query', 'kind', 'short_name', 'name', 'launch_path', 'script', 'resource_dir', 'tabs', 'prompts', 'loras', 'item_type', 'item_id', 'source']);
 
 function parseCli(tokens) {
   const opts = { _: [] };
@@ -428,6 +510,33 @@ function numberOpt(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) throw new Error(`需要数字，收到 ${value}`);
   return n;
+}
+
+function readJsonArg(value, label) {
+  let text = String(value ?? '').trim();
+  if (!text) throw new Error(`缺少 ${label}`);
+  if (text.startsWith('@')) text = fs.readFileSync(text.slice(1), 'utf8');
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${label} 不是合法 JSON（可传 JSON 字符串，或以 @文件路径 读取文件）`);
+  }
+}
+
+function printHumanPanels(result) {
+  const p = result.project || {};
+  console.log(`项目：${p.name || p.id}${p.projectName ? ` · ${p.projectName}` : ''}  [${p.id}]`);
+  console.log(`页签：${(result.panels?.tabs || []).join(', ') || '（无）'} · 提示词 ${result.panels?.prompts?.length || 0} 条 · LoRA ${result.panels?.loras?.length || 0} 个`);
+  (result.panels?.prompts || []).forEach((item, i) => {
+    console.log(`提示词 ${i + 1}. ${item.title || '（无标题）'}  [${item.id}]  预览${item.previewEnabled ? '启用' : '隐藏'}`);
+    if (item.content) console.log(`   ${item.content}`);
+    if (item.previewPath) console.log(`   预览图：${item.previewPath}`);
+  });
+  (result.panels?.loras || []).forEach((item, i) => {
+    console.log(`LoRA ${i + 1}. ${item.name || '（未命名）'}  [${item.id}]`);
+    if (item.previewPath) console.log(`   预览图：${item.previewPath}`);
+  });
+  if (result.storage?.file) console.log(`存储：${result.storage.file}`);
 }
 
 function printHumanProjects(result) {
@@ -524,6 +633,19 @@ const HELP = `本机资源管理器 · Agent CLI（与 MCP 共用同一工具桥
   view [--json]                                 查看当前界面视图上下文（项目/文件夹/搜索/筛选/收藏集/可见项前 N 条）
   collections [--json]                          列出收藏集（静态快照 + 规则收藏集）
   collection <收藏集id或名称> [--json]          取收藏集里的资源（规则收藏集实时求值）
+  project-add --short-name <简称> --name <项目名> [--launch-path <路径>] [--script <脚本>] [--resource-dir <目录>] [--json]
+                                                新增项目（简称与项目名必填）
+  project-update <项目> [--short-name <简称>] [--name <项目名>] [--launch-path <路径>] [--script <脚本>] [--resource-dir <目录>] [--json]
+                                                修改已有项目（内嵌项目也可改）
+  project-hide <项目> [--json]                  隐藏项目（不删除）
+  project-show <项目> [--json]                  显示已隐藏项目
+  project-delete <项目> [--json]                直接删除项目（内嵌项目从本地模块移除）
+  panels <项目> [--json]                        读取提示词 / LoRA 面板
+  panel-add <项目> <prompt|lora> [--json]       添加提示词 / LoRA 页签
+  panel-save <项目> [--tabs prompt,lora] [--prompts <JSON|@文件>] [--loras <JSON|@文件>] [--json]
+                                                保存提示词 / LoRA 面板（未传的数组保持原值）
+  panel-preview <项目> <prompt|lora> <条目id> [--source <图片路径>] [--json]
+                                                导入/更换预览图；--source 为空表示清除
   mcp                                           以 stdio JSON-RPC 提供 MCP 工具（给 DSH 连接）
   health [--json]                               查看本地桥是否在线
   help                                          显示本帮助
@@ -531,7 +653,7 @@ const HELP = `本机资源管理器 · Agent CLI（与 MCP 共用同一工具桥
 项目可传 id、简称或项目名。省略 --project 的标签搜索覆盖所有未隐藏项目。
 项目列表只含用户在应用「项目设置」里添加的项目；启停只使用已保存的启动脚本与路径，
 不接受从命令行或 MCP 临时指定脚本、端口或模型。
-MCP 工具：list_projects · project_control · search_tags · find_resources · search_semantic · get_selection · get_view · list_collections · get_collection。
+MCP 工具：list_projects · project_control · search_tags · find_resources · search_semantic · get_selection · get_view · list_collections · get_collection · project_manage · get_project_panels · manage_project_panels。
 若应用未启动，首次调用会尝试自动启动其后台服务（--agent-service）。
 `;
 
@@ -539,6 +661,14 @@ async function runCli(argv) {
   const [command = 'help', ...rest] = argv;
   if (command === 'help' || command === '--help' || command === '-h') { console.log(HELP); return; }
   if (command === 'mcp') { await runMcp(); return; }
+  if (command === 'status' || command === 'start' || command === 'stop') {
+    for (const arg of rest) {
+      const flag = arg.split('=')[0];
+      if (flag === '--script' || flag === '--port' || flag === '--model') {
+        throw new Error(`未知选项 ${flag}。运行 node lrc-agent.mjs help 查看用法。`);
+      }
+    }
+  }
   const opts = parseCli(rest);
   if (command === 'projects') {
     const include = opts.visible ? '0' : '1';
@@ -640,6 +770,89 @@ async function runCli(argv) {
     } else {
       printHumanResourceItems(result, `收藏集「${result.collection.name}」[${result.collection.id}] · ${result.count}/${result.collection.storedCount} 个可用${result.missing ? ` · ${result.missing} 个已失效` : ''}`);
     }
+    return;
+  }
+  if (command === 'project-add') {
+    const result = await bridgeRequest('POST', '/v1/projects/manage', {
+      action: 'add',
+      ...(opts.short_name !== undefined ? { shortName: opts.short_name } : {}),
+      ...(opts.name !== undefined ? { name: opts.name } : {}),
+      ...(opts.launch_path !== undefined ? { launchPath: opts.launch_path } : {}),
+      ...(opts.script !== undefined ? { script: opts.script } : {}),
+      ...(opts.resource_dir !== undefined ? { resourceDir: opts.resource_dir } : {}),
+    }, 'cli', 60000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else console.log(`已添加项目：${result.project?.name || ''}${result.project?.projectName ? ` · ${result.project.projectName}` : ''}  [${result.project?.id || ''}]`);
+    return;
+  }
+  if (command === 'project-update') {
+    const project = opts._[0] ?? opts.project;
+    if (!project) throw new Error('用法：project-update <项目> [--short-name <简称>] [--name <项目名>] [--launch-path <路径>] [--script <脚本>] [--resource-dir <目录>] [--json]');
+    const body = { action: 'update', project };
+    const mapping = { short_name: 'shortName', name: 'name', launch_path: 'launchPath', script: 'script', resource_dir: 'resourceDir' };
+    for (const [flag, key] of Object.entries(mapping)) {
+      if (opts[flag] !== undefined) body[key] = opts[flag];
+    }
+    if (Object.keys(body).length === 2) throw new Error('project-update 至少提供 --short-name / --name / --launch-path / --script / --resource-dir 之一');
+    const result = await bridgeRequest('POST', '/v1/projects/manage', body, 'cli', 60000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else console.log(`已保存项目：${result.name}  [${result.projectId}]`);
+    return;
+  }
+  if (command === 'project-hide' || command === 'project-show' || command === 'project-delete') {
+    const project = opts._[0] ?? opts.project;
+    if (!project) throw new Error(`用法：${command} <项目> [--json]`);
+    const action = command === 'project-hide' ? 'hide' : command === 'project-show' ? 'show' : 'delete';
+    const result = await bridgeRequest('POST', '/v1/projects/manage', { action, project }, 'cli', 60000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else if (action === 'delete') console.log(`已删除项目：${result.name}  [${result.projectId}]`);
+    else console.log(`${action === 'hide' ? '已隐藏' : '已显示'}：${result.name}  [${result.projectId}]`);
+    return;
+  }
+  if (command === 'panels') {
+    const project = opts._[0] ?? opts.project;
+    if (!project) throw new Error('用法：panels <项目> [--json]');
+    const result = await bridgeRequest('POST', '/v1/project-panels/get', { project }, 'cli', 30000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else printHumanPanels(result);
+    return;
+  }
+  if (command === 'panel-add') {
+    const project = opts._[0] ?? opts.project;
+    const kind = opts._[1] ?? opts.kind;
+    if (!project || (kind !== 'prompt' && kind !== 'lora')) throw new Error('用法：panel-add <项目> <prompt|lora> [--json]');
+    const result = await bridgeRequest('POST', '/v1/project-panels/manage', { project, action: 'add_tab', kind }, 'cli', 30000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else console.log(`已添加${kind === 'prompt' ? '提示词' : 'LoRA'}面板：${result.project?.name || project}`);
+    return;
+  }
+  if (command === 'panel-save') {
+    const project = opts._[0] ?? opts.project;
+    if (!project) throw new Error('用法：panel-save <项目> [--tabs prompt,lora] [--prompts <JSON|@文件>] [--loras <JSON|@文件>] [--json]');
+    const body = { project, action: 'save' };
+    if (opts.tabs !== undefined) body.tabs = String(opts.tabs).split(',').map((s) => s.trim()).filter(Boolean);
+    if (opts.prompts !== undefined) body.prompts = readJsonArg(opts.prompts, '--prompts');
+    if (opts.loras !== undefined) body.loras = readJsonArg(opts.loras, '--loras');
+    if (body.tabs === undefined && body.prompts === undefined && body.loras === undefined) {
+      throw new Error('panel-save 至少提供 --tabs / --prompts / --loras 之一');
+    }
+    const result = await bridgeRequest('POST', '/v1/project-panels/manage', body, 'cli', 60000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else console.log(`已保存面板：${result.project?.name || project} · 提示词 ${result.panels?.prompts?.length || 0} 条 · LoRA ${result.panels?.loras?.length || 0} 个`);
+    return;
+  }
+  if (command === 'panel-preview') {
+    const project = opts._[0] ?? opts.project;
+    const itemType = opts._[1] ?? opts.item_type;
+    const itemId = opts._[2] ?? opts.item_id;
+    if (!project || (itemType !== 'prompt' && itemType !== 'lora') || !itemId) {
+      throw new Error('用法：panel-preview <项目> <prompt|lora> <条目id> [--source <图片路径>] [--json]');
+    }
+    const result = await bridgeRequest('POST', '/v1/project-panels/manage', {
+      project, action: 'set_preview', itemType, itemId, sourcePath: opts.source ?? '',
+    }, 'cli', 60000);
+    if (opts.json) console.log(JSON.stringify(result, null, 2));
+    else console.log(`${opts.source ? '已设置预览图' : '已清除预览图'}：${itemId}`);
     return;
   }
   throw new Error(`未知命令「${command}」。运行 node lrc-agent.mjs help 查看用法。`);

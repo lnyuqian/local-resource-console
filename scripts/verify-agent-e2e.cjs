@@ -49,7 +49,7 @@ function isAlive(pid) {
 
 function cleanEnv(extra = {}) {
   // 通用端到端测试使用空的本地模块目录，不依赖（也不会读取）当前仓库可能存在的本机私有模块。
-  const env = { ...process.env, LRC_LOCAL_PROJECTS_DIR: path.join(TEMP, 'no-local-projects'), ...extra };
+  const env = { ...process.env, LRC_LOCAL_PROJECTS_DIR: path.join(TEMP, 'no-local-projects'), LRC_PANEL_DATA_DIR: path.join(TEMP, 'installData'), ...extra };
   delete env.ELECTRON_RUN_AS_NODE;
   return env;
 }
@@ -269,7 +269,7 @@ async function main() {
     const init = await mcp.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'lrc-e2e', version: '1' } });
     mcp.notify('notifications/initialized', {});
     const listed = await mcp.request('tools/list', {});
-    record('MCP initialize + tools/list 声明 9 个工具', init?.protocolVersion === '2025-06-18' && init?.serverInfo?.name === 'local-resource-console' && listed?.tools?.map((t) => t.name).join(',') === 'list_projects,project_control,search_tags,find_resources,search_semantic,get_selection,get_view,list_collections,get_collection', { server: init?.serverInfo, tools: listed?.tools?.map((t) => t.name) });
+    record('MCP initialize + tools/list 声明 12 个工具', init?.protocolVersion === '2025-06-18' && init?.serverInfo?.name === 'local-resource-console' && listed?.tools?.map((t) => t.name).join(',') === 'list_projects,project_control,search_tags,find_resources,search_semantic,get_selection,get_view,list_collections,get_collection,project_manage,get_project_panels,manage_project_panels', { server: init?.serverInfo, tools: listed?.tools?.map((t) => t.name) });
     const controlSchema = listed?.tools?.find((t) => t.name === 'project_control')?.inputSchema;
     record('MCP project_control 是通用 schema：只有 project + action，无 script/port/model', !!controlSchema && controlSchema.additionalProperties === false && Object.keys(controlSchema.properties || {}).join(',') === 'project,action', controlSchema);
     const legacyMcp = await mcp.callTool('project_control', { project: PROJECT_ID, action: 'status', script: 'legacy.cmd', port: '9999', model: 'legacy-model' });
@@ -279,6 +279,43 @@ async function main() {
     record('本地桥 project-control 拒绝旧项目专用字段', rawLegacy.status === 400 && rawLegacyBody.error === 'UNSUPPORTED_FIELDS', { status: rawLegacy.status, body: rawLegacyBody });
     const mcpProjects = await mcp.callTool('list_projects', { include_hidden: false });
     record('MCP list_projects 返回测试项目', !mcpProjects.isError && mcpProjects.payload?.projects?.length === 1 && mcpProjects.payload.projects[0].id === PROJECT_ID, { isError: mcpProjects.isError, payload: mcpProjects.payload });
+    const addCli = await runCli(['project-add', '--short-name', 'CLI管理', '--name', 'CLI-Project', '--launch-path', TEMP, '--script', path.join(TEMP, 'keepalive.cmd'), '--resource-dir', RESOURCES, '--json']);
+    const cliNewId = addCli.json?.project?.id || '';
+    const updCli = await runCli(['project-update', cliNewId, '--short-name', 'CLI改名', '--name', 'CLI-Renamed', '--launch-path', path.join(TEMP, 'newpath'), '--json']);
+    const hideCli = await runCli(['project-hide', cliNewId, '--json']);
+    const visibleCli = await runCli(['projects', '--visible', '--json']);
+    const showCli = await runCli(['project-show', cliNewId, '--json']);
+    const delCli = await runCli(['project-delete', cliNewId, '--json']);
+    const afterCli = await runCli(['projects', '--visible', '--json']);
+    record('CLI 项目管理：新增/修改/隐藏/显示/删除', addCli.code === 0 && !!cliNewId && updCli.code === 0 && updCli.json?.name === 'CLI改名' && updCli.json?.project?.projectName === 'CLI-Renamed' && updCli.json?.project?.launchPath === path.join(TEMP, 'newpath') && hideCli.code === 0 && visibleCli.json?.projects?.every((p) => p.id !== cliNewId) && visibleCli.json?.projects?.length === 1 && showCli.code === 0 && delCli.code === 0 && afterCli.json?.projects?.length === 1 && !afterCli.json.projects.some((p) => p.id === cliNewId), { addCode: addCli.code, newId: cliNewId, upd: updCli.json, hide: hideCli.json, visible: visibleCli.json?.projects?.map((p) => p.id), del: delCli.json, after: afterCli.json?.projects?.map((p) => p.id) });
+    const addMcp = await mcp.callTool('project_manage', { action: 'add', shortName: 'MCP管理', name: 'MCP-Project', launchPath: TEMP, script: path.join(TEMP, 'keepalive.cmd'), resourceDir: RESOURCES });
+    const mcpNewId = addMcp.payload?.project?.id || '';
+    const updMcp = await mcp.callTool('project_manage', { action: 'update', project: mcpNewId, name: 'MCP-Renamed', launchPath: path.join(TEMP, 'mcpnew') });
+    const hideMcp = await mcp.callTool('project_manage', { action: 'hide', project: mcpNewId });
+    const visibleMcp = await mcp.callTool('list_projects', { include_hidden: false });
+    const showMcp = await mcp.callTool('project_manage', { action: 'show', project: mcpNewId });
+    const delMcp = await mcp.callTool('project_manage', { action: 'delete', project: mcpNewId });
+    const afterMcp = await mcp.callTool('list_projects', { include_hidden: true });
+    record('MCP project_manage：新增/修改/隐藏/显示/删除', !addMcp.isError && !!mcpNewId && !updMcp.isError && updMcp.payload?.project?.projectName === 'MCP-Renamed' && updMcp.payload?.project?.launchPath === path.join(TEMP, 'mcpnew') && !hideMcp.isError && Array.isArray(visibleMcp.payload?.projects) && visibleMcp.payload.projects.every((p) => p.id !== mcpNewId) && visibleMcp.payload.projects.length === 1 && !showMcp.isError && !delMcp.isError && afterMcp.payload?.projects?.length === 1 && afterMcp.payload.projects.every((p) => p.id !== mcpNewId), { add: addMcp.payload, update: updMcp.payload, hide: hideMcp.payload, visible: visibleMcp.payload?.projects?.map((p) => p.id), del: delMcp.payload, after: afterMcp.payload?.projects?.map((p) => p.id) });
+    const panelAddPrompt = await mcp.callTool('manage_project_panels', { project: PROJECT_ID, action: 'add_tab', kind: 'prompt' });
+    const panelAddLora = await mcp.callTool('manage_project_panels', { project: PROJECT_ID, action: 'add_tab', kind: 'lora' });
+    const panelSave = await mcp.callTool('manage_project_panels', {
+      project: PROJECT_ID, action: 'save',
+      prompts: [{ id: 'prompt-e2e-1', title: '标题一', content: '内容一\n第二行', previewEnabled: true, previewSource: path.join(RESOURCES, '风景.png') }],
+      loras: [{ id: 'lora-e2e-1', name: '人物细节', previewSource: path.join(RESOURCES, '人物.png') }],
+    });
+    const panelsRead = await mcp.callTool('get_project_panels', { project: PROJECT_ID });
+    const promptPreviewPath = panelsRead.payload?.panels?.prompts?.[0]?.previewPath || '';
+    const loraPreviewPath = panelsRead.payload?.panels?.loras?.[0]?.previewPath || '';
+    record('MCP 提示词/LoRA 面板：添加页签、保存多行内容与导入预览图', !panelAddPrompt.isError && !panelAddLora.isError && !panelSave.isError && !panelsRead.isError && panelsRead.payload?.panels?.tabs?.join(',') === 'prompt,lora' && panelsRead.payload?.panels?.prompts?.[0]?.title === '标题一' && panelsRead.payload.panels.prompts[0].content === '内容一\n第二行' && panelsRead.payload.panels.prompts[0].previewEnabled === true && panelsRead.payload?.panels?.loras?.[0]?.name === '人物细节' && fs.existsSync(promptPreviewPath) && promptPreviewPath.startsWith(path.join(TEMP, 'installData')) && fs.existsSync(loraPreviewPath), { save: panelSave.payload, read: panelsRead.payload });
+    const setPreview = await mcp.callTool('manage_project_panels', { project: PROJECT_ID, action: 'set_preview', itemType: 'prompt', itemId: 'prompt-e2e-1', sourcePath: path.join(RESOURCES, '人物.png'), previewEnabled: false });
+    const replacedPreviewPath = setPreview.payload?.panels?.prompts?.[0]?.previewPath || '';
+    record('MCP 面板 set_preview 更换预览图并控制 previewEnabled', !setPreview.isError && setPreview.payload?.panels?.prompts?.[0]?.previewEnabled === false && replacedPreviewPath !== promptPreviewPath && fs.existsSync(replacedPreviewPath), setPreview.payload);
+    const cliPanels = await runCli(['panels', PROJECT_ID, '--json']);
+    const cliPanelSave = await runCli(['panel-save', PROJECT_ID, '--prompts', JSON.stringify([{ id: 'prompt-e2e-1', title: '标题二', content: 'CLI 更新内容', previewEnabled: true, previewPath: replacedPreviewPath }]), '--json']);
+    const cliPanelPreview = await runCli(['panel-preview', PROJECT_ID, 'lora', 'lora-e2e-1', '--source', path.join(RESOURCES, '风景.png'), '--json']);
+    const cliPanelsFinal = await runCli(['panels', PROJECT_ID, '--json']);
+    record('CLI 面板：读取、保存替换、导入预览图，与 MCP 共用安装目录存储', cliPanels.code === 0 && cliPanels.json?.panels?.prompts?.[0]?.title === '标题一' && cliPanels.json?.panels?.prompts?.[0]?.previewEnabled === false && cliPanelSave.code === 0 && cliPanelPreview.code === 0 && cliPanelsFinal.code === 0 && cliPanelsFinal.json?.panels?.prompts?.[0]?.title === '标题二' && cliPanelsFinal.json.panels.prompts[0].content === 'CLI 更新内容' && cliPanelsFinal.json.panels.prompts[0].previewEnabled === true && cliPanelsFinal.json?.panels?.loras?.[0]?.previewPath !== loraPreviewPath && fs.existsSync(cliPanelsFinal.json.panels.loras[0].previewPath) && fs.existsSync(path.join(TEMP, 'installData', 'project-prompts.json')) && !fs.existsSync(path.join(USER_DATA, 'project-prompts.json')), { cliPanels: cliPanels.json, save: cliPanelSave.json, preview: cliPanelPreview.json, final: cliPanelsFinal.json });
     const mcpTags = await mcp.callTool('search_tags', { query: '风景', limit: 5 });
     record('MCP search_tags 可按关键词搜标签', !mcpTags.isError && mcpTags.payload?.tags?.some((t) => t.label === '#风景' && t.count === 4), { isError: mcpTags.isError, tags: mcpTags.payload?.tags });
     const mcpFind = await mcp.callTool('find_resources', { project: PROJECT_ID, tags: ['风景'], kind: 'image', limit: 10 });

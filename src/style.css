@@ -405,6 +405,11 @@
   .rail-settings { margin-top: auto; width: 100%; height: 40px; flex: none; border: 0; background: transparent; color: var(--ph-muted); display: flex; align-items: center; justify-content: center; cursor: pointer; }
   .rail-settings:hover, .rail-settings.active { background: var(--ph-control-hover); color: var(--ph-text); }
   .rail-settings svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  /* 左栏项目列表底部的「＋」新建项目入口 */
+  .rail-add { width: 100%; height: 34px; flex: 0 0 34px; border: 0; background: transparent; color: var(--ph-soft); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .rail-add:hover { background: var(--ph-control-hover); color: var(--ph-text); }
+  .rail-add.active { background: rgba(255,255,255,.105); color: var(--ph-text); box-shadow: inset 2px 0 0 var(--ph-accent); }
+  .rail-add svg { width: 16px; height: 16px; }
   .ps-body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 6px; }
   .ps-body::-webkit-scrollbar { width: 9px; }
   .ps-body::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
@@ -450,11 +455,91 @@
   /* 2026-12-21: 移除全部内置项目；设置面板只留 ＋ 添加，简称在上、项目名在下 */
   .ps-head-right { display: inline-flex; align-items: center; gap: 6px; }
   .ps-head-name { color: var(--ph-soft); font-weight: 400; }
+  .ps-hidden-list { flex: none; display: flex; flex-direction: column; gap: 4px; }
+  .ps-hidden-row { display: flex; align-items: center; gap: 6px; padding: 5px 7px; border-radius: 8px; background: var(--ph-control); box-shadow: inset 0 0 0 1px var(--ph-stroke); }
+  .ps-hidden-name { flex: 1; min-width: 0; font-size: 11px; color: var(--ph-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ps-hidden-row .btn { height: 22px; padding: 0 8px; font-size: 10.5px; border-radius: 6px; }
   .ps-plus { width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: var(--ph-control-active); color: var(--ph-text); font-size: 14px; line-height: 1; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
   .ps-plus:hover { background: var(--ph-control-hover); }
   .ps-hint { font-size: 10px; line-height: 1.5; color: var(--ph-soft); }
   .ps-add-actions { display: flex; gap: 6px; align-items: center; }
   .ps-add .ps-add-actions .btn { align-self: auto; }
+  /* 项目概览：可编辑表单与底部「确认 / 隐藏 / 删除」按钮 */
+  .po-new-head { padding: 8px 9px 7px; box-shadow: inset 0 -1px 0 var(--ph-seam); display: flex; flex-direction: column; gap: 3px; }
+  .po-new-head h2 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
+  .po-body { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 9px 12px; }
+  .po-body::-webkit-scrollbar { width: 9px; }
+  .po-body::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+  .po-form { display: flex; flex-direction: column; gap: 7px; }
+  .po-source-row { display: flex; align-items: center; gap: 6px; min-height: 18px; }
+  .po-new-tag { font-size: 10px; color: var(--ph-soft); }
+  .po-form .ps-label { font-size: 10.5px; }
+  .po-form .ps-label .ps-input { height: 28px; padding: 0 7px; font-size: 11.5px; }
+  .po-req { color: var(--ph-danger); font-style: normal; }
+  .po-hint { font-size: 10px; line-height: 1.5; color: var(--ph-soft); }
+  .po-actions { display: flex; align-items: center; gap: 6px; margin-top: 4px; flex-wrap: wrap; }
+  .po-actions .btn { height: 26px; padding: 0 10px; font-size: 11.5px; border-radius: 7px; }
+  .po-actions .btn.po-delete { color: var(--ph-danger); }
+  .po-actions .btn.po-delete:hover { background: rgba(255,120,120,.12); }
+  .po-actions .btn:disabled { opacity: .45; cursor: not-allowed; }
+  /* 第二栏页签：项目概览 + 已添加面板 + 「添加 ▼」下拉 */
+  .col2-tabs { position: relative; }
+  .dock-add { position: relative; display: inline-flex; align-items: stretch; flex: none; }
+  .dock-add-btn { display: inline-flex; align-items: center; gap: 2px; padding: 5px 8px; }
+  .dock-add-caret { display: inline-flex; align-items: center; }
+  .dock-add-caret svg { width: 10px; height: 10px; }
+  .dock-add-menu { position: absolute; top: 100%; right: 0; z-index: 30; min-width: 132px; padding: 4px; border-radius: 8px; background: #2b2b2f; box-shadow: 0 8px 24px rgba(0,0,0,.45), inset 0 0 0 1px var(--ph-stroke-strong); display: flex; flex-direction: column; gap: 2px; }
+  .dock-add-item { height: 26px; padding: 0 9px; border: 0; border-radius: 5px; background: transparent; color: var(--ph-text); font-size: 11.5px; text-align: left; white-space: nowrap; cursor: pointer; }
+  .dock-add-item:hover { background: var(--ph-control-hover); }
+  /* 提示词面板：左预览图（正方形，边宽=启动脚本按钮宽）+ 眼睛开关 + 右标题/正文 + 复制图标 */
+  .prompt-panel .prompt-panel-head { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 2px; font-size: 11px; color: var(--ph-muted); font-weight: 500; }
+  .prompt-panel-head small { font-size: 10px; color: var(--ph-soft); font-weight: 400; }
+  .prompt-list { display: flex; flex-direction: column; gap: 8px; }
+  .prompt-empty { padding: 14px 10px; border-radius: 8px; background: var(--ph-control); box-shadow: inset 0 0 0 1px var(--ph-stroke); color: var(--ph-soft); font-size: 10.5px; line-height: 1.6; text-align: center; }
+  .prompt-item { display: flex; gap: 5px; align-items: flex-start; padding: 7px 6px; border-radius: 8px; background: var(--ph-control); box-shadow: inset 0 0 0 1px var(--ph-stroke); }
+  .prompt-preview-col { flex: none; display: flex; align-items: flex-start; gap: 2px; }
+  .prompt-preview-btn { width: var(--prompt-preview-size, 78px); height: var(--prompt-preview-size, 78px); flex: 0 0 auto; border: 0; border-radius: 8px; padding: 0; overflow: hidden; background: var(--ph-sunken); box-shadow: inset 0 0 0 1px var(--ph-stroke-strong); color: var(--ph-soft); cursor: pointer; display: flex; align-items: center; justify-content: center; }
+  .prompt-preview-btn:hover { color: var(--ph-text); }
+  .prompt-preview-btn img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .prompt-preview-btn.is-hidden { cursor: default; background: repeating-linear-gradient(135deg, rgba(255,255,255,.03) 0 6px, rgba(255,255,255,.06) 6px 12px); }
+  .prompt-preview-placeholder { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 9px; line-height: 1.2; text-align: center; padding: 0 4px; }
+  .prompt-preview-placeholder svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  .prompt-preview-off { font-size: 9px; color: var(--ph-soft); }
+  .prompt-eye-btn { width: 18px; height: 22px; flex: none; border: 0; background: transparent; border-radius: 4px; color: var(--ph-soft); padding: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+  .prompt-eye-btn:hover { background: var(--ph-control-hover); color: var(--ph-text); }
+  .prompt-eye-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.45; stroke-linecap: round; stroke-linejoin: round; }
+  .prompt-text-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .prompt-title-row, .prompt-content-row { display: flex; align-items: flex-start; gap: 2px; min-width: 0; }
+  .prompt-title-input { flex: 1; min-width: 0; height: 24px; padding: 0 4px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--ph-text); font-size: 13px; font-weight: 600; line-height: 1.25; font-family: inherit; }
+  .prompt-content-input { flex: 1; min-width: 0; min-height: 48px; max-height: 120px; padding: 2px 4px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--ph-text); font-size: 10.5px; line-height: 1.5; font-family: inherit; resize: vertical; }
+  .prompt-title-input::placeholder, .prompt-content-input::placeholder { color: var(--ph-soft); opacity: .85; }
+  .prompt-title-input:focus, .prompt-content-input:focus { outline: none; border-color: var(--ph-stroke-strong); background: var(--ph-sunken); }
+  .prompt-copy-btn { width: 20px; height: 22px; flex: none; border: 0; background: transparent; border-radius: 4px; color: var(--ph-soft); padding: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+  .prompt-copy-btn:hover { background: var(--ph-control-hover); color: var(--ph-text); }
+  .prompt-copy-btn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.45; stroke-linecap: round; stroke-linejoin: round; }
+  .prompt-add-btn { width: 100%; height: 28px; flex: none; margin-top: 2px; border: 1px dashed var(--ph-stroke-strong); border-radius: 8px; background: transparent; color: var(--ph-muted); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+  .prompt-add-btn:hover { background: var(--ph-control-hover); color: var(--ph-text); }
+  .prompt-add-btn svg { width: 16px; height: 16px; }
+  /* LoRA 面板：三列正方形预览，一行并排并撑满宽度；下方为名称输入与复制图标 */
+  .lora-panel { padding-left: 3px; padding-right: 3px; }
+  /* 行间距 = 一行名称高度 + 普通 3px 间隔；下一排以本排名称占用的最大行数（最多 3 行）为基准向下排列。 */
+  .lora-panel .lora-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 3px; row-gap: calc(10.5px * 1.35 + 3px); align-items: start; }
+  .lora-card { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .lora-preview-btn { width: 100%; aspect-ratio: 1 / 1; border: 0; border-radius: 8px; padding: 0; overflow: hidden; background: var(--ph-sunken); box-shadow: inset 0 0 0 1px var(--ph-stroke-strong); color: var(--ph-soft); cursor: pointer; display: flex; align-items: center; justify-content: center; }
+  .lora-preview-btn:hover { color: var(--ph-text); }
+  .lora-preview-btn img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .lora-plus { display: inline-flex; align-items: center; justify-content: center; }
+  .lora-plus svg { width: 18px; height: 18px; }
+  .lora-card-add .lora-preview-btn { border: 1px dashed var(--ph-stroke-strong); background: transparent; box-shadow: none; }
+  .lora-name-row { display: flex; align-items: flex-start; gap: 0; min-width: 0; }
+  .lora-name-input { flex: 1; min-width: 0; height: 15px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ph-text); font-size: 10.5px; line-height: 1.35; letter-spacing: -0.1px; font-family: inherit; resize: none; overflow-y: hidden; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; box-shadow: inset 0 0 0 1px transparent; }
+  .lora-name-input::placeholder { color: var(--ph-soft); opacity: .85; }
+  .lora-name-input:focus { outline: none; box-shadow: inset 0 0 0 1px var(--ph-stroke-strong); background: var(--ph-sunken); }
+  .lora-name-input[readonly] { pointer-events: none; }
+  .lora-name-input::-webkit-scrollbar { width: 0; height: 0; }
+  .lora-copy-btn { width: 11px; height: 20px; flex: none; border: 0; padding: 0; background: transparent; border-radius: 4px; color: var(--ph-soft); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+  .lora-copy-btn:hover { background: var(--ph-control-hover); color: var(--ph-text); }
+  .lora-copy-btn svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.45; stroke-linecap: round; stroke-linejoin: round; }
   .col-empty { margin: auto; padding: 24px 18px; display: flex; flex-direction: column; gap: 8px; text-align: center; color: var(--ph-muted); font-size: 11px; line-height: 1.65; }
   .col-empty b { font-size: 13px; color: var(--ph-text); font-weight: 600; }
 

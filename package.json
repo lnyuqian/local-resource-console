@@ -1,7 +1,7 @@
 {
   "name": "local-resource-console",
   "productName": "本机资源管理器",
-  "version": "0.1.1",
+  "version": "0.1.4",
   "description": "本机资源管理器 · 可配置的本地 AI 工作流与媒体资源控制台",
   "author": "Local Resource Console contributors",
   "license": "MIT",
@@ -87,6 +87,10 @@
       {
         "from": "local-projects",
         "to": "local-projects"
+      },
+      {
+        "from": "packaging/embed-settings.json",
+        "to": "embed-settings.json"
       }
     ]
   },
