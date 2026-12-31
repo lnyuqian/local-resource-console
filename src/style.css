@@ -256,6 +256,12 @@
   #videoHoverPlayer { height: 100%; width: auto; max-width: calc(100vw - 24px); object-fit: contain; border-radius: 12px; box-shadow: 0 12px 34px rgba(0,0,0,.75); background: #000; }
   .zoom-caption { position: absolute; left: 16px; top: 8px; height: 24px; padding: 0 10px; border-radius: 999px; background: rgba(0,0,0,.62); color: var(--ph-muted); font-size: 11px; display: flex; align-items: center; white-space: nowrap; }
 
+  /* 提示词 / LoRA 缩略图悬停放大弹窗：宽高为原缩略图 3 倍，不拦截鼠标事件，移出后淡出收回 */
+  .panel-thumb-pop { position: fixed; z-index: 95; width: 0; height: 0; border-radius: 8px; overflow: hidden; background: var(--ph-sunken); box-shadow: 0 14px 40px rgba(0,0,0,.62), inset 0 0 0 1px var(--ph-stroke-strong); opacity: 0; visibility: hidden; pointer-events: none; transform: scale(.3333); transform-origin: center center; transition: opacity 140ms cubic-bezier(.2,.7,.3,1), transform 140ms cubic-bezier(.2,.7,.3,1), visibility 0s linear 140ms; will-change: transform, opacity; }
+  .panel-thumb-pop.is-open { opacity: 1; visibility: visible; transform: scale(1); transition: opacity 130ms cubic-bezier(.2,.7,.3,1), transform 130ms cubic-bezier(.2,.7,.3,1), visibility 0s; }
+  .panel-thumb-pop img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  @media (prefers-reduced-motion: reduce) { .panel-thumb-pop, .panel-thumb-pop.is-open { transition: none; transform: none; } }
+
   /* ===== 多选与拖放到 Photoshop / DSH 对话窗口 ===== */
   .pick { position: absolute; left: 30px; top: 6px; width: 20px; height: 20px; border: 0; border-radius: 6px; background: rgba(0,0,0,.42); color: transparent; display: flex; align-items: center; justify-content: center; padding: 0; box-shadow: inset 0 0 0 1px rgba(255,255,255,.28); opacity: 0; font-size: 12px; line-height: 1; font-weight: 700; }
   .card:hover .pick, .card.sel .pick { opacity: 1; }
@@ -520,23 +526,46 @@
   .prompt-add-btn { width: 100%; height: 28px; flex: none; margin-top: 2px; border: 1px dashed var(--ph-stroke-strong); border-radius: 8px; background: transparent; color: var(--ph-muted); display: flex; align-items: center; justify-content: center; cursor: pointer; }
   .prompt-add-btn:hover { background: var(--ph-control-hover); color: var(--ph-text); }
   .prompt-add-btn svg { width: 16px; height: 16px; }
-  /* LoRA 面板：三列正方形预览，一行并排并撑满宽度；下方为名称输入与复制图标 */
+  /* LoRA 面板：两列 3:4 竖版预览，一行两个撑满宽度；下方为名称输入、复制图标与触发词输入 */
   .lora-panel { padding-left: 3px; padding-right: 3px; }
-  /* 行间距 = 一行名称高度 + 普通 3px 间隔；下一排以本排名称占用的最大行数（最多 3 行）为基准向下排列。 */
-  .lora-panel .lora-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 3px; row-gap: calc(10.5px * 1.35 + 3px); align-items: start; }
+  .lora-panel .prompt-panel-head { margin-bottom: 4px; }
+  .lora-head-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+  .lora-hidden-view-btn { display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 6px; border: 0; border-radius: 4px; background: var(--ph-control); color: var(--ph-muted); font: inherit; font-size: 10px; font-weight: 400; line-height: 1; white-space: nowrap; cursor: pointer; }
+  .lora-hidden-view-btn:hover { background: var(--ph-control-hover); color: var(--ph-text); }
+  .lora-hidden-view-btn.on { color: #ffe066; }
+  .lora-hidden-view-btn svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  /* 行间距 = 一行名称高度 + 普通 3px 间隔；下一排以本排名称占用的最大行数（最多 2 行）为基准向下排列。 */
+  .lora-panel .lora-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 3px; row-gap: calc(10.5px * 1.35 + 3px); align-items: start; }
   .lora-card { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-  .lora-preview-btn { width: 100%; aspect-ratio: 1 / 1; border: 0; border-radius: 8px; padding: 0; overflow: hidden; background: var(--ph-sunken); box-shadow: inset 0 0 0 1px var(--ph-stroke-strong); color: var(--ph-soft); cursor: pointer; display: flex; align-items: center; justify-content: center; }
+  .lora-preview-wrap { position: relative; width: 100%; }
+  .lora-preview-btn { width: 100%; aspect-ratio: 3 / 4; border: 0; border-radius: 8px; padding: 0; overflow: hidden; background: var(--ph-sunken); box-shadow: inset 0 0 0 1px var(--ph-stroke-strong); color: var(--ph-soft); cursor: pointer; display: flex; align-items: center; justify-content: center; }
   .lora-preview-btn:hover { color: var(--ph-text); }
   .lora-preview-btn img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .lora-eye-btn { position: absolute; right: 4px; bottom: 4px; z-index: 2; width: 14px; height: 14px; padding: 0; border: 0; border-radius: 50%; background: rgba(0,0,0,.52); box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); color: rgba(255,255,255,.92); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+  .lora-eye-btn:hover { background: rgba(0,0,0,.72); color: #fff; }
+  .lora-eye-btn svg { width: 6px; height: 6px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .lora-card.is-lora-hidden .lora-preview-btn img { opacity: .42; }
+  .lora-card.is-lora-hidden .lora-preview-btn { box-shadow: inset 0 0 0 1px var(--ph-stroke-strong); }
   .lora-plus { display: inline-flex; align-items: center; justify-content: center; }
   .lora-plus svg { width: 18px; height: 18px; }
   .lora-card-add .lora-preview-btn { border: 1px dashed var(--ph-stroke-strong); background: transparent; box-shadow: none; }
   .lora-name-row { display: flex; align-items: flex-start; gap: 0; min-width: 0; }
-  .lora-name-input { flex: 1; min-width: 0; height: 15px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ph-text); font-size: 10.5px; line-height: 1.35; letter-spacing: -0.1px; font-family: inherit; resize: none; overflow-y: hidden; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; box-shadow: inset 0 0 0 1px transparent; }
-  .lora-name-input::placeholder { color: var(--ph-soft); opacity: .85; }
-  .lora-name-input:focus { outline: none; box-shadow: inset 0 0 0 1px var(--ph-stroke-strong); background: var(--ph-sunken); }
+  .lora-name-field { position: relative; flex: 1; min-width: 0; border-radius: 4px; box-shadow: inset 0 0 0 1px transparent; }
+  .lora-name-field:focus-within { box-shadow: inset 0 0 0 1px var(--ph-stroke-strong); background: var(--ph-sunken); }
+  .lora-name-highlight { position: absolute; inset: 0; overflow: hidden; pointer-events: none; visibility: hidden; color: var(--ph-text); font-size: 10.5px; line-height: 1.35; letter-spacing: -0.1px; font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+  .lora-name-field.has-text .lora-name-highlight { visibility: visible; }
+  .lora-name-highlight-inner { display: block; will-change: transform; }
+  .lora-name-highlight mark.lora-trigger-hit { background: transparent; color: #ffe066; }
+  .lora-name-input { display: block; width: 100%; min-width: 0; height: 15px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: transparent; caret-color: var(--ph-text); -webkit-text-fill-color: transparent; font-size: 10.5px; line-height: 1.35; letter-spacing: -0.1px; font-family: inherit; resize: none; overflow-y: hidden; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+  .lora-name-input::selection { background: rgba(255,224,102,.25); }
+  .lora-name-input::placeholder { color: var(--ph-soft); -webkit-text-fill-color: var(--ph-soft); opacity: .85; }
+  .lora-name-input:focus { outline: none; }
   .lora-name-input[readonly] { pointer-events: none; }
   .lora-name-input::-webkit-scrollbar { width: 0; height: 0; }
+  .lora-trigger-input { width: 100%; min-width: 0; height: 15px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ph-text); font-size: 10.5px; line-height: 1.35; letter-spacing: -0.1px; font-family: inherit; text-overflow: ellipsis; box-shadow: inset 0 0 0 1px transparent; }
+  .lora-trigger-input::placeholder { color: var(--ph-soft); opacity: .85; }
+  .lora-trigger-input:focus { outline: none; box-shadow: inset 0 0 0 1px var(--ph-stroke-strong); background: var(--ph-sunken); }
+  .lora-trigger-input[readonly] { pointer-events: none; }
   .lora-copy-btn { width: 11px; height: 20px; flex: none; border: 0; padding: 0; background: transparent; border-radius: 4px; color: var(--ph-soft); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
   .lora-copy-btn:hover { background: var(--ph-control-hover); color: var(--ph-text); }
   .lora-copy-btn svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.45; stroke-linecap: round; stroke-linejoin: round; }

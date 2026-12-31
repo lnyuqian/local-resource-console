@@ -431,7 +431,13 @@ export function agentManageProjectPanels(body: Record<string, unknown>): Record<
           previewPath = '';
         }
       }
-      return { id, name: typeof l.name === 'string' ? l.name : '', previewPath };
+      return {
+        id,
+        name: typeof l.name === 'string' ? l.name : '',
+        triggerWord: typeof l.triggerWord === 'string' ? l.triggerWord : '',
+        hidden: l.hidden === true,
+        previewPath,
+      };
     });
     panels = { tabs, prompts, loras };
   } else {

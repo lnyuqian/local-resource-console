@@ -499,6 +499,8 @@ interface PromptItem {
 interface LoraItem {
   id: string;
   name: string;
+  triggerWord: string;
+  hidden: boolean;
   previewPath: string;
 }
 
@@ -633,6 +635,8 @@ const state = {
   projectPanelsDirty: {} as Record<string, boolean>,
   projectPanelTab: 'overview' as string,
   panelAddMenuOpen: false,
+  /** LoRA 面板顶部「显示/隐藏LoRA」视图开关：开启时把逐条隐藏的 LoRA 一并显示，便于恢复。 */
+  loraShowHidden: false,
   embedModelPath: '',
   settingsTab: 'projects' as 'projects' | 'mcp-cli' | 'safety',
   agentConfig: null as AgentConfigView | null,
@@ -951,6 +955,10 @@ function appTemplate(): string {
   <div class="video-hover-overlay" id="videoHoverOverlay" aria-hidden="true">
     <div class="zoom-caption">悬停放大播放（静音）· 移出或 Esc 收起 · 点播放按钮可带声音观看</div>
     <div class="video-hover-stage"><video id="videoHoverPlayer" muted loop playsinline preload="metadata"></video></div>
+  </div>
+
+  <div class="panel-thumb-pop" id="panelThumbPop" aria-hidden="true">
+    <img id="panelThumbPopImg" alt="" draggable="false">
   </div>
 
   <div class="video-overlay" id="videoOverlay" hidden>
@@ -2137,6 +2145,8 @@ function normalizeProjectPanels(raw: unknown): ProjectPanelsState {
       out.loras.push({
         id: l.id.trim(),
         name: typeof l.name === 'string' ? l.name : '',
+        triggerWord: typeof l.triggerWord === 'string' ? l.triggerWord : '',
+        hidden: l.hidden === true,
         previewPath: typeof l.previewPath === 'string' ? l.previewPath : '',
       });
     }
@@ -2208,10 +2218,10 @@ async function saveProjectPanelsNow(pid: string): Promise<boolean> {
 
 let cachedPromptPreviewSize = 78;
 
-/** LoRA 名称多行输入框自适应高度：1–3 行，超过 3 行时固定 3 行并可内部滚动。 */
+/** LoRA 名称多行输入框自适应高度：1–2 行，超过 2 行时固定 2 行并可内部滚动。 */
 function autoSizeLoraName(el: HTMLTextAreaElement): void {
   const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 14.175;
-  const maxHeight = Math.ceil(lineHeight * 3);
+  const maxHeight = Math.ceil(lineHeight * 2);
   el.style.height = 'auto';
   const fullHeight = el.scrollHeight;
   const nextHeight = Math.max(Math.ceil(lineHeight), Math.min(fullHeight, maxHeight));
@@ -2221,6 +2231,68 @@ function autoSizeLoraName(el: HTMLTextAreaElement): void {
 
 function syncLoraNameHeights(): void {
   document.querySelectorAll<HTMLTextAreaElement>('.lora-name-input').forEach(autoSizeLoraName);
+  document.querySelectorAll<HTMLElement>('.lora-card:not(.lora-card-add)').forEach(updateLoraNameHighlight);
+}
+
+/** 在 LoRA 名称中高亮触发词匹配到的每一段（触发词去首尾空白，区分大小写）。 */
+function loraNameHighlightHtml(name: string, triggerWord: string): { html: string; matched: boolean } {
+  const needle = triggerWord.trim();
+  if (!needle || !name) return { html: esc(name), matched: false };
+  let html = '';
+  let matched = false;
+  let cursor = 0;
+  while (cursor <= name.length) {
+    const idx = name.indexOf(needle, cursor);
+    if (idx < 0) {
+      html += esc(name.slice(cursor));
+      break;
+    }
+    if (idx > cursor) html += esc(name.slice(cursor, idx));
+    html += `<mark class="lora-trigger-hit">${esc(name.slice(idx, idx + needle.length))}</mark>`;
+    matched = true;
+    cursor = idx + needle.length;
+    if (cursor >= name.length) break;
+  }
+  return { html, matched };
+}
+
+function syncLoraHighlightScroll(card: HTMLElement | null): void {
+  if (!card) return;
+  const input = card.querySelector<HTMLTextAreaElement>('.lora-name-input');
+  const inner = card.querySelector<HTMLElement>('.lora-name-highlight-inner');
+  if (input && inner) inner.style.transform = `translateY(${-input.scrollTop}px)`;
+}
+
+function updateLoraNameHighlight(card: HTMLElement | null): void {
+  if (!card) return;
+  const input = card.querySelector<HTMLTextAreaElement>('.lora-name-input:not([readonly])');
+  const trigger = card.querySelector<HTMLInputElement>('.lora-trigger-input:not([readonly])');
+  const field = card.querySelector<HTMLElement>('.lora-name-field');
+  const layer = card.querySelector<HTMLElement>('.lora-name-highlight');
+  const inner = card.querySelector<HTMLElement>('.lora-name-highlight-inner');
+  if (!input || !trigger || !field || !layer || !inner) return;
+  const hl = loraNameHighlightHtml(input.value, trigger.value);
+  inner.innerHTML = hl.html;
+  field.classList.toggle('has-text', input.value.length > 0);
+  layer.classList.toggle('has-match', hl.matched);
+  card.classList.toggle('has-trigger-match', hl.matched);
+  syncLoraHighlightScroll(card);
+}
+
+function loraNameFieldHtml(value: string, triggerWord: string, placeholderOnly = false): string {
+  if (placeholderOnly) {
+    return `
+        <div class="lora-name-field">
+          <div class="lora-name-highlight" aria-hidden="true"><div class="lora-name-highlight-inner"></div></div>
+          <textarea class="lora-name-input" rows="1" placeholder="请输入Lora名称" readonly tabindex="-1" aria-label="LoRA 名称占位提示"></textarea>
+        </div>`;
+  }
+  const hl = loraNameHighlightHtml(value, triggerWord);
+  return `
+        <div class="lora-name-field${value.length > 0 ? ' has-text' : ''}">
+          <div class="lora-name-highlight${hl.matched ? ' has-match' : ''}" aria-hidden="true"><div class="lora-name-highlight-inner">${hl.html}</div></div>
+          <textarea class="lora-name-input" rows="1" data-lora-field="name" placeholder="请输入Lora名称" aria-label="LoRA 名称" autocomplete="off" spellcheck="false" maxlength="200">${esc(value)}</textarea>
+        </div>`;
 }
 
 function syncPromptPreviewSize(): void {
@@ -2295,30 +2367,47 @@ function renderLoraCardHtml(item: LoraItem): string {
   const preview = item.previewPath
     ? `<img src="lrc-media://local/?p=${encodeURIComponent(item.previewPath)}" alt="LoRA 预览图" draggable="false">`
     : `<span class="lora-plus" aria-hidden="true">${ICON_PLUS}</span>`;
+  const matchClass = loraNameHighlightHtml(item.name, item.triggerWord).matched ? ' has-trigger-match' : '';
+  const hiddenClass = item.hidden ? ' is-lora-hidden' : '';
   return `
-    <div class="lora-card" data-lora-id="${esc(item.id)}">
-      <button class="lora-preview-btn${item.previewPath ? ' has-image' : ''}" type="button" data-action="lora-upload-preview" data-lora-id="${esc(item.id)}" title="${item.previewPath ? '点击更换 LoRA 预览图' : '点击添加 LoRA 预览图'}" aria-label="添加或更换 LoRA 预览图">${preview}</button>
+    <div class="lora-card${matchClass}${hiddenClass}" data-lora-id="${esc(item.id)}">
+      <div class="lora-preview-wrap">
+        <button class="lora-preview-btn${item.previewPath ? ' has-image' : ''}" type="button" data-action="lora-upload-preview" data-lora-id="${esc(item.id)}" title="${item.previewPath ? '点击更换 LoRA 预览图' : '点击添加 LoRA 预览图'}" aria-label="添加或更换 LoRA 预览图">${preview}</button>
+        <button class="lora-eye-btn${item.hidden ? ' off' : ''}" type="button" data-action="lora-toggle-hidden" data-lora-id="${esc(item.id)}" title="${item.hidden ? '显示此 LoRA' : '隐藏此 LoRA'}" aria-label="${item.hidden ? '显示此 LoRA' : '隐藏此 LoRA'}" aria-pressed="${item.hidden}">${item.hidden ? ICON_EYE_OFF : ICON_EYE}</button>
+      </div>
       <div class="lora-name-row">
-        <textarea class="lora-name-input" rows="1" data-lora-field="name" placeholder="请输入Lora名称" aria-label="LoRA 名称" autocomplete="off" spellcheck="false" maxlength="200">${esc(item.name)}</textarea>
+        ${loraNameFieldHtml(item.name, item.triggerWord)}
         <button class="lora-copy-btn" type="button" data-action="lora-copy" data-lora-id="${esc(item.id)}" title="复制 LoRA 名称" aria-label="复制 LoRA 名称">${ICON_COPY}</button>
       </div>
+      <input class="lora-trigger-input" type="text" data-lora-field="triggerWord" value="${esc(item.triggerWord)}" placeholder="请输入触发词" aria-label="LoRA 触发词" autocomplete="off" spellcheck="false" maxlength="200">
     </div>`;
 }
 
 function renderLoraPanelHtml(panels: ProjectPanelsState): string {
-  const items = panels.loras.map(renderLoraCardHtml).join('');
+  const hiddenCount = panels.loras.filter((l) => l.hidden).length;
+  const visibleCount = panels.loras.length - hiddenCount;
+  const shownLoras = state.loraShowHidden ? panels.loras : panels.loras.filter((l) => !l.hidden);
+  const items = shownLoras.map(renderLoraCardHtml).join('');
+  const hiddenViewOn = state.loraShowHidden;
   // 末尾的添加占位框：未填写时它是唯一显示的框；每添加一个 LoRA 后自动出现下一个占位框。
   const addCard = `
     <div class="lora-card lora-card-add">
       <button class="lora-preview-btn lora-add-btn" type="button" data-action="lora-add" title="添加 LoRA 预览图" aria-label="添加 LoRA 预览图"><span class="lora-plus" aria-hidden="true">${ICON_PLUS}</span></button>
       <div class="lora-name-row">
-        <textarea class="lora-name-input" rows="1" placeholder="请输入Lora名称" readonly tabindex="-1" aria-label="LoRA 名称占位提示"></textarea>
+        ${loraNameFieldHtml('', '', true)}
         <button class="lora-copy-btn" type="button" data-action="lora-copy" data-lora-id="" title="复制 LoRA 名称" aria-label="复制 LoRA 名称">${ICON_COPY}</button>
       </div>
+      <input class="lora-trigger-input" type="text" placeholder="请输入触发词" readonly tabindex="-1" aria-label="LoRA 触发词占位提示">
     </div>`;
   return `
     <div class="po-body prompt-panel lora-panel" id="loraPanel">
-      <div class="prompt-panel-head"><span>LoRA</span><small>${panels.loras.length} 个</small></div>
+      <div class="prompt-panel-head lora-panel-head">
+        <span class="lora-head-left">
+          <span>LoRA</span>
+          <button class="lora-hidden-view-btn${hiddenViewOn ? ' on' : ''}" type="button" data-action="lora-toggle-hidden-view" title="显示/隐藏LoRA" aria-label="显示/隐藏LoRA" aria-pressed="${hiddenViewOn}">${hiddenViewOn ? ICON_EYE : ICON_EYE_OFF}<span>显示/隐藏LoRA</span></button>
+        </span>
+        <small>${visibleCount} 个${hiddenCount > 0 ? ` · 隐藏 ${hiddenCount}` : ''}</small>
+      </div>
       <div class="lora-grid">${items}${addCard}</div>
     </div>`;
 }
@@ -2438,7 +2527,7 @@ async function uploadLoraPreview(loraId: string, isNew: boolean): Promise<void> 
     const panels = getPanelsState(pid);
     state.projectPanelsDirty[pid] = true;
     if (isNew) {
-      panels.loras.push({ id, name: '', previewPath: res.previewPath });
+      panels.loras.push({ id, name: '', triggerWord: '', hidden: false, previewPath: res.previewPath });
     } else {
       const item = findLoraItem(pid, id);
       if (!item) return;
@@ -2741,6 +2830,7 @@ async function deleteProjectAction(id: string): Promise<void> {
 function renderCol2(_preserveScroll = false): void {
   const container = document.getElementById('col2');
   if (!container) return;
+  hidePanelThumbPop();
   const ws = document.getElementById('workspace');
   ws?.classList.toggle('col2-collapsed', state.col2Collapsed);
   container.classList.toggle('collapsed', state.col2Collapsed);
@@ -5412,6 +5502,91 @@ function closeVideoHoverZoom(): void {
   videoHoverPath = '';
 }
 
+/* ============================================================
+ * 提示词 / LoRA 缩略图：悬停 0.5 秒后 3 倍弹窗放大，移出收回
+ * ============================================================ */
+
+const PANEL_THUMB_POP_SCALE = 3;
+const PANEL_THUMB_POP_DELAY_MS = 500;
+const PANEL_THUMB_POP_SELECTOR = '.prompt-preview-btn.has-image:not(.is-hidden), .lora-preview-btn.has-image';
+let panelThumbPopTimer: number | undefined;
+let panelThumbPopPending: HTMLElement | null = null;
+let panelThumbPopActive: HTMLElement | null = null;
+
+function clearPanelThumbPopTimer(): void {
+  if (panelThumbPopTimer !== undefined) {
+    window.clearTimeout(panelThumbPopTimer);
+    panelThumbPopTimer = undefined;
+  }
+}
+
+function hidePanelThumbPop(): void {
+  clearPanelThumbPopTimer();
+  panelThumbPopPending = null;
+  panelThumbPopActive = null;
+  const pop = document.getElementById('panelThumbPop');
+  if (pop) pop.classList.remove('is-open');
+}
+
+function showPanelThumbPop(trigger: HTMLElement): void {
+  const pop = document.getElementById('panelThumbPop');
+  const popImg = document.getElementById('panelThumbPopImg') as HTMLImageElement | null;
+  const thumb = trigger.querySelector<HTMLImageElement>('img');
+  if (!pop || !popImg || !thumb) return;
+  const rect = trigger.getBoundingClientRect();
+  const src = thumb.currentSrc || thumb.getAttribute('src') || '';
+  if (!src || rect.width <= 0 || rect.height <= 0) return;
+  const width = rect.width * PANEL_THUMB_POP_SCALE;
+  const height = rect.height * PANEL_THUMB_POP_SCALE;
+  const margin = 8;
+  const centerX = rect.left + rect.width / 2;
+  const centerY = rect.top + rect.height / 2;
+  const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+  const maxTop = Math.max(margin, window.innerHeight - height - margin);
+  pop.style.width = `${width}px`;
+  pop.style.height = `${height}px`;
+  pop.style.left = `${Math.min(Math.max(centerX - width / 2, margin), maxLeft)}px`;
+  pop.style.top = `${Math.min(Math.max(centerY - height / 2, margin), maxTop)}px`;
+  popImg.src = src;
+  popImg.alt = thumb.alt ? `${thumb.alt}（放大）` : '缩略图放大预览';
+  panelThumbPopActive = trigger;
+  pop.classList.add('is-open');
+}
+
+function panelThumbPopTrigger(e: MouseEvent): HTMLElement | null {
+  const target = e.target instanceof Element ? e.target : null;
+  return target ? target.closest<HTMLElement>(PANEL_THUMB_POP_SELECTOR) : null;
+}
+
+function handlePanelThumbPopIn(e: MouseEvent): void {
+  const trigger = panelThumbPopTrigger(e);
+  if (!trigger) return;
+  if (e.relatedTarget instanceof Node && trigger.contains(e.relatedTarget)) return;
+  if (panelThumbPopActive === trigger) return;
+  if (panelThumbPopActive) hidePanelThumbPop();
+  if (panelThumbPopPending === trigger && panelThumbPopTimer !== undefined) return;
+  clearPanelThumbPopTimer();
+  panelThumbPopPending = trigger;
+  panelThumbPopTimer = window.setTimeout(() => {
+    panelThumbPopTimer = undefined;
+    const pending = panelThumbPopPending;
+    panelThumbPopPending = null;
+    if (!pending || pending !== trigger || !pending.isConnected) return;
+    showPanelThumbPop(trigger);
+  }, PANEL_THUMB_POP_DELAY_MS);
+}
+
+function handlePanelThumbPopOut(e: MouseEvent): void {
+  const trigger = panelThumbPopTrigger(e);
+  if (!trigger) return;
+  if (e.relatedTarget instanceof Node && trigger.contains(e.relatedTarget)) return;
+  if (panelThumbPopPending === trigger) {
+    panelThumbPopPending = null;
+    clearPanelThumbPopTimer();
+  }
+  if (panelThumbPopActive === trigger) hidePanelThumbPop();
+}
+
 function openVideoHoverZoom(card: HTMLElement): boolean {
   const overlay = document.getElementById('videoHoverOverlay');
   const player = document.getElementById('videoHoverPlayer') as HTMLVideoElement | null;
@@ -7390,6 +7565,21 @@ function handleClick(e: MouseEvent): void {
     if (loraId) void uploadLoraPreview(loraId, false);
   } else if (action === 'lora-copy') {
     void copyLoraName(actionEl.dataset.loraId ?? '');
+  } else if (action === 'lora-toggle-hidden') {
+    const pid = state.wfProject;
+    const lora = findLoraItem(pid, actionEl.dataset.loraId ?? '');
+    if (lora) {
+      lora.hidden = !lora.hidden;
+      state.projectPanelsDirty[pid] = true;
+      void saveProjectPanelsNow(pid);
+      renderCol2(true);
+      syncPromptPreviewSize();
+      toast(lora.hidden ? '已隐藏 LoRA' : '已显示 LoRA');
+    }
+  } else if (action === 'lora-toggle-hidden-view') {
+    state.loraShowHidden = !state.loraShowHidden;
+    renderCol2(true);
+    syncPromptPreviewSize();
   } else if (action === 'project-overview-hide') {
     const id = actionEl.dataset.id ?? '';
     if (id) void toggleProjectHiddenAction(id);
@@ -7793,6 +7983,7 @@ function handleKeydown(e: KeyboardEvent): void {
     closeAppMenu();
     closeRelayMenu();
     closeOptionMenus();
+    hidePanelThumbPop();
     const videoOverlay = document.getElementById('videoOverlay');
     if (videoOverlay && !videoOverlay.hidden) {
       closeVideoPlayer();
@@ -7966,9 +8157,18 @@ function init(): void {
     openRelayMenu(relayPathsForCard(path), e.clientX, e.clientY);
   });
   // 滚动 / 窗口失焦时收起接力菜单与选项栏下拉
-  document.addEventListener('scroll', () => { closeRelayMenu(); closeOptionMenus(); }, true);
-  window.addEventListener('blur', () => { closeRelayMenu(); closeOptionMenus(); });
-  window.addEventListener('resize', () => { closeRelayMenu(); closeOptionMenus(); syncPromptPreviewSize(); });
+  document.addEventListener('scroll', (e) => {
+    closeRelayMenu();
+    closeOptionMenus();
+    hidePanelThumbPop();
+    const target = e.target;
+    if (target instanceof HTMLTextAreaElement && target.classList.contains('lora-name-input')) {
+      syncLoraHighlightScroll(target.closest<HTMLElement>('.lora-card'));
+    }
+  }, true);
+  document.addEventListener('click', () => hidePanelThumbPop(), true);
+  window.addEventListener('blur', () => { closeRelayMenu(); closeOptionMenus(); hidePanelThumbPop(); });
+  window.addEventListener('resize', () => { closeRelayMenu(); closeOptionMenus(); hidePanelThumbPop(); syncPromptPreviewSize(); });
   document.addEventListener('submit', (e) => {
     const form = e.target instanceof HTMLFormElement ? e.target : null;
     if (form?.id === 'agentNameForm') {
@@ -7995,6 +8195,13 @@ function init(): void {
       if (!lora) return;
       lora.name = (target as HTMLTextAreaElement).value;
       autoSizeLoraName(target as HTMLTextAreaElement);
+      updateLoraNameHighlight(itemEl);
+    } else if (target.getAttribute('data-lora-field') === 'triggerWord') {
+      const itemEl = target.closest<HTMLElement>('.lora-card');
+      const lora = findLoraItem(pid, itemEl?.dataset.loraId ?? '');
+      if (!lora) return;
+      lora.triggerWord = (target as HTMLInputElement).value;
+      updateLoraNameHighlight(itemEl);
     } else {
       return;
     }
@@ -8033,6 +8240,8 @@ function init(): void {
 
   document.addEventListener('mouseover', handleCardHoverIn);
   document.addEventListener('mouseout', handleCardHoverOut);
+  document.addEventListener('mouseover', handlePanelThumbPopIn);
+  document.addEventListener('mouseout', handlePanelThumbPopOut);
 
   /* ---- 长按（约 400ms）选中并准备拖动；移动超过 0px 取消 ---- */
   document.addEventListener('mousedown', (e) => {

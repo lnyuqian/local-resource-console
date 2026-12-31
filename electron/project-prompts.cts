@@ -22,6 +22,8 @@ export interface PromptItem {
 export interface LoraItem {
   id: string;
   name: string;
+  triggerWord: string;
+  hidden: boolean;
   previewPath: string;
 }
 
@@ -104,6 +106,8 @@ function normalizePanels(raw: unknown): ProjectPanelsState {
       out.loras.push({
         id,
         name: typeof l.name === 'string' ? l.name.slice(0, 200) : '',
+        triggerWord: typeof l.triggerWord === 'string' ? l.triggerWord.slice(0, 200) : '',
+        hidden: l.hidden === true,
         previewPath,
       });
       seenLora.add(id);

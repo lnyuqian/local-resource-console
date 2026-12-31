@@ -306,7 +306,7 @@ const TOOLS = [
   },
   {
     name: 'manage_project_panels',
-    description: '操作提示词 / LoRA 面板：action=add_tab 添加页签（project + kind=prompt|lora）；save 保存面板（project，可传 tabs、prompts、loras，未传的数组保持原值；传入的数组会整体替换；条目可带 previewSource=本地图片路径 自动复制到安装目录）；set_preview 设置/更换/清除某个条目的预览图（project, itemType=prompt|lora, itemId, sourcePath；sourcePath 为空字符串表示清除；prompt 可用 previewEnabled 控制启用/隐藏）。返回最新面板内容。',
+    description: '操作提示词 / LoRA 面板：action=add_tab 添加页签（project + kind=prompt|lora）；save 保存面板（project，可传 tabs、prompts、loras，未传的数组保持原值；传入的数组会整体替换；条目可带 previewSource=本地图片路径 自动复制到安装目录；LoRA 条目可带 triggerWord=触发词、hidden=true 表示在面板中隐藏）；set_preview 设置/更换/清除某个条目的预览图（project, itemType=prompt|lora, itemId, sourcePath；sourcePath 为空字符串表示清除；prompt 可用 previewEnabled 控制启用/隐藏）。返回最新面板内容。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -328,7 +328,7 @@ const TOOLS = [
           type: 'array',
           items: {
             type: 'object',
-            properties: { id: { type: 'string' }, name: { type: 'string' }, previewPath: { type: 'string' }, previewSource: { type: 'string' } },
+            properties: { id: { type: 'string' }, name: { type: 'string' }, triggerWord: { type: 'string' }, hidden: { type: 'boolean' }, previewPath: { type: 'string' }, previewSource: { type: 'string' } },
           },
         },
         itemType: { type: 'string', enum: ['prompt', 'lora'] },
@@ -533,7 +533,8 @@ function printHumanPanels(result) {
     if (item.previewPath) console.log(`   预览图：${item.previewPath}`);
   });
   (result.panels?.loras || []).forEach((item, i) => {
-    console.log(`LoRA ${i + 1}. ${item.name || '（未命名）'}  [${item.id}]`);
+    console.log(`LoRA ${i + 1}. ${item.name || '（未命名）'}  [${item.id}]${item.hidden ? '  [已隐藏]' : ''}`);
+    if (item.triggerWord) console.log(`   触发词：${item.triggerWord}`);
     if (item.previewPath) console.log(`   预览图：${item.previewPath}`);
   });
   if (result.storage?.file) console.log(`存储：${result.storage.file}`);

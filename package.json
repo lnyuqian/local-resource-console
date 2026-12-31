@@ -1,7 +1,7 @@
 {
   "name": "local-resource-console",
   "productName": "本机资源管理器",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "本机资源管理器 · 可配置的本地 AI 工作流与媒体资源控制台",
   "author": "Local Resource Console contributors",
   "license": "MIT",
